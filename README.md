@@ -127,6 +127,11 @@ cargo run --release --example field -- --bench --scene fight-test   # a scripted
 numbers of its hits and stops are printed at the end of a run. `--frames N` works the same way in the fight test: it
 stops the script early and reports only the checks it got to (`--shot-frame N` saves frame N and runs on to the end).
 
+## In-game cutscenes
+
+[Direct the existing scene](docs/cinematics.md) with timed camera moves, temporary poses,
+sound and a handoff back to the player.
+
 ## Saves
 
 Games can save their own Serde snapshots to a versioned JSON progress slot, with a backup that
