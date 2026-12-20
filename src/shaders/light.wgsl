@@ -295,7 +295,7 @@ fn halo_fx(p: vec2<i32>) -> vec3<f32> {
   return acc;
 }
 
-fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
+fn light(pos: vec4<f32>, fx: bool, see_through: bool) -> vec4<f32> {
   let p = vec2<i32>(pos.xy);
   let me = info_at(p);
   let object = (me.g & OBJECT) != 0u;
@@ -354,6 +354,8 @@ fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
   } else if ((me.g & SHADOW) != 0u) {
     out = ground * (1.0 - 120.0 / 255.0);
   }
+  // see-through objects and sprites go over the solid picture here: see_through.wgsl
+  if (see_through) { out = st_over(p, out, me, acc); }
   // The time of day colours everything but the lamps. Near a light the pixel goes back toward what it was before
   // that, tinted by the light: by night a lantern stands in a pool of its own daylight, and whoever walks into it
   // is lit. The light falls on the ground under the pixel, which for an object is as far below it as it is high.
@@ -427,7 +429,7 @@ fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
 }
 
 @fragment
-fn fs_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> { return light(pos, false); }
+fn fs_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> { return light(pos, false, false); }
 
 @fragment
-fn fs_light_fx(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> { return light(pos, true); }
+fn fs_light_fx(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> { return light(pos, true, false); }

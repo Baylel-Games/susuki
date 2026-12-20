@@ -33,7 +33,7 @@ struct Instance {
   @location(1) lss: vec4<f32>,      // lift in px (blob: its slide), scale, spin on screen in radians, depth bias in px
   @location(2) rect: vec4<u32>,     // x, y in the atlas and width, height of the cell
   @location(3) misc: vec4<i32>,     // pivot x, y in the cell (blob: radii), height for the lighting, flags
-  @location(4) tint: vec4<f32>,     // multiplies the colour; a is the opacity (effects only)
+  @location(4) tint: vec4<f32>,     // multiplies the colour; a is the opacity
   @location(5) extra: vec4<f32>,    // flash 0..1 toward white, unused
 }
 
@@ -105,14 +105,15 @@ fn fs_solid(in: Varying) -> Solid {
   if ((in.misc.w & BLOB) != 0) {
     let e = in.local / vec2<f32>(in.misc.xy);
     if (dot(e, e) > 1.0) { discard; }
-    out.colour = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    out.colour = vec4<f32>(0.0, 0.0, 0.0, in.tint.a);
     out.info = vec4<u32>(0u, SHADOW_INFO, 0u, 0u);
     out.depth = 0.5 / DEPTH_RANGE;
     return out;
   }
   let texel = texel_of(in);
   if (texel.a < 0.5) { discard; }
-  out.colour = vec4<f32>(texel.rgb * in.tint.rgb, 1.0);
+  // the opacity is 1 for every solid sprite; a see-through one is drawn into pictures of its own (see_through.wgsl)
+  out.colour = vec4<f32>(texel.rgb * in.tint.rgb, in.tint.a);
   // light scale 1; the flash rides in the high byte and is applied after the lighting
   out.info = vec4<u32>(u32(in.misc.z), OBJECT | 1u | (u32(in.more.x * 255.0 + 0.5) << 8u), 0u, 0u);
   out.depth = depth_of(in);
