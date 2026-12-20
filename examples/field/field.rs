@@ -73,6 +73,7 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Stage), String> {
         flash: 0.0,
         solid: None,
         scale: 1.0,
+        ..Object::default()
     };
 
     // The shrine and what stands round it. The characters are 30 px tall, the buildings were drawn small, so

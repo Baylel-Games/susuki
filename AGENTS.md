@@ -17,6 +17,9 @@ cargo run --release --example field -- --help                           # every 
 cargo run --release --example lamplighter -- --bench                    # a stand-in player wins the quiet game: PASS/FAIL. With --scene late it loses
 cargo run --release --example rainstrike -- --bench                     # pictures of its districts and a scripted fight, in out/rainstrike-preview/
 cargo run --release --example viraj -- --bench                          # the rally's autopilot drives all ten stages: PASS/FAIL, exit code 1 on a failure
+cargo run --release --example stacks -- --bench --scene mixed --shot out/x.png   # see-through, tinted and tilted objects; --help lists the scenes
+cargo run --release --example hooks -- --bench --scene director --ui sharp      # UI shapes, the sharp HUD and a game's own camera and drawing: PASS/FAIL
+cargo run --release --example field -- --bench --scene tiles --shot out/tiles.png   # the ground tile demo
 cargo test --release --example viraj                                    # a game's own tests; also with lamplighter and rainstrike. The rally's take 90 seconds
 ```
 
@@ -53,6 +56,10 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
 | `examples/lamplighter/` | Starter game without fighting, under 900 lines: walk, light lanterns, a timer, title, pause, won and lost screens, objects of its own |
 | `examples/rainstrike/` | Starter game: a brawler in a harbor, with its own camera and ground shader |
 | `examples/viraj/` | Starter game: Aegean Rally. Driving physics, rivals, its own light shader. About 240 MB of art and music; README.md says how to clone without it |
+| `examples/lab/`, `web/lab.html` | The browser test page and its program: one live scene per engine feature, shown as tabs |
+| `examples/stacks.rs`, `examples/hooks.rs` | Not games: demos and self-checks of how stacks are drawn, and of the UI shapes, HUD and `Play` hooks |
+| `src/tiles.rs` | The ground's tile layer. `assets/tiles/ground.png` and `levels/tiles.json` are its demo, made by `node tools/make-tiles.js` |
+| `src/shaders/slabs.wgsl`, `see_through.wgsl` | Tinted, see-through and tilted objects; appended to `slices` and `light` |
 | `levels/field.json` | The field's level: objects, lights, wind, marks, walls |
 | `art/*.html` | Objects drawn as code. `assets/` is made from these: do not edit it by hand |
 | `web/` | The site. `web/pkg` and `web/img` are built |
@@ -63,7 +70,7 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
    Cargo finds it by itself: `cargo run --release --example NAME`.
 2. In its `main.rs` change the title and the scenes in `make`. From the field, also change the name given to
    `SaveStore::new` in `settings.rs`, or the two games share their saved options. From Lamplighter, also change
-   `ASSETS` to your copy's folder.
+   the second entry of `PACKS` to your copy's folder.
 3. Lamplighter has no saved options, levels from files or browser build: take those from the field when you need them.
    For driving, read `physics.rs` and `track.rs` in `examples/viraj`, but start from Lamplighter: the rally does not use `Play`.
 4. Delete what the game does not use. The field's `reel.rs` is only its trailer.
@@ -71,7 +78,15 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
    which is how you find out whether it works.
 
 A game implements `Play`: `update` (one frame with a person at the keys), `auto`, `done`, `report` and `focus` (what
-the camera follows) are required; `ui`, `sound`, `paused` and the rest have defaults.
+the camera follows) are required; `ui`, `sound`, `paused` and the rest have defaults. Some of the defaults a game may want to replace:
+
+- `camera` and `tilt` set the camera every frame, in a window and under `--bench`. Such a camera is not smoothed or kept inside the
+  world, and `--turn` and `--look` do not move it.
+- `hud_scale` draws the UI at the window's resolution instead of into the low-res picture, so text stays sharp.
+- `frame` changes a frame before it is drawn: add, remove or sort instances and sprites, change `Globals`.
+- `has_pass` and `pass` draw with the game's own pipelines into the engine's colour, info and depth before the light
+  (`Stage::Scene`), or into the finished picture (`Stage::Picture`).
+- `Setup::lighting` gives a light shader (WGSL like `shaders/default.wgsl`) and `Setup::size` a fixed picture size.
 
 What the window's keys do in a game (`Keys` in `src/app.rs`):
 
@@ -92,11 +107,13 @@ New objects are drawn in a page like `art/field-objects.html`:
    (`examples/lamplighter/art/lantern-out.html` is one), keep everything from
    `//CORE-START` to `//CORE-END`, and replace what is in `var OBJECTS = [`. Ids must be new. For something new, the
    [sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill) helps, but is not needed.
-2. Export into a folder of your own. **The exporter rewrites `objects.json` with only the pages it is given**, so name
-   every page whose objects the game uses:
-   `node tools/export.js --out examples/NAME/assets art/field-objects.html art/characters.html examples/NAME/art.html`
-3. Start the game with `app::main_in("examples/NAME/assets", ...)` instead of `app::main` (and `app::web_in`
-   instead of `app::web`). The flat sprites still come from `assets/sprites`.
+2. Export only your own pages into a folder of your own, over the shared pack:
+   `node tools/export.js --out examples/NAME/assets --over assets examples/NAME/art.html`
+3. Start the game with `app::main_with(&["assets", "examples/NAME/assets"], ...)` instead of `app::main` (and
+   `app::web_with` instead of `app::web`). The shared objects keep their indices and the game's own come after them.
+   An id may be in one pack only; to draw your object in place of a shared one, export it with `--replace ID`.
+   `--assets DIR` replaces the last folder only. (`app::main_in` with one folder still works: then the exporter must be
+   given every page the game uses, because it rewrites `objects.json` with only the pages it is given.)
 
 A lamp in the art (`emissive`) always glows. One that can be put out needs a second object without it: change `Object::def`.
 
@@ -111,6 +128,29 @@ A lamp in the art (`emissive`) always glows. One that can be put out needs a sec
   Most of a light falls in the inner half of its `radius`.
 - `Scene::dither` chooses how light, lamp glow and fog fade on the ground: `Pattern::Noise` (the default), `Fine` or `Coarse`,
   and the number of `steps` in a light (6; 4 shows the pattern more). Try it with `--dither fine --light-steps 4`.
+- Build objects with `Object { def, pos, ..Object::default() }`: `Object` gains fields over time.
+- `Object::opacity` (1 solid) and `Object::tint` make a see-through or coloured object, and the alpha of `Sprite::tint` does it
+  for a character. A see-through object is one surface: it does not get denser where its slices overlap. Of two see-through
+  things over one pixel only the nearer shows, and a see-through lamp glows but casts no halo.
+- `Object::pitch` and `roll` (radians) tilt an object about a point `tilt_at` slices above its base: roll first (top toward the
+  right of the art), then pitch (top toward the front), then `turn`. What dips under the ground is cut: add
+  `scene::tilt_lift(def, pitch, roll, tilt_at, scale)` to `alt` to rest it on the ground. A tilted object does not sway. Its walls
+  look slightly different from an upright one's, so keep an object that will fall at a roll of 1e-4 from the start.
+- `Object::speed` (1 as drawn, 0 frozen, negative backwards) runs its frames, moving parts, bob and blinking lamps. Change it
+  mid-run with `Object::set_speed(speed, scene.time)`, or the animation jumps.
+- A game with its own `main` gets none of the three above, nor tiles, until it calls `Scene::emit_with`,
+  `Scene::emit_sprites_with`, `Renderer::set_extras` and `Renderer::set_tiles` every frame. `app` does. Rainstrike and the
+  rally make the first three calls (the rally has only sprites); neither calls `set_tiles`.
+- Paint ground with `Scene::tiles`: a `TileMap` over a sheet PNG cut into squares. Tile 1 is top left, 0 is an empty cell,
+  +4096 per quarter turn clockwise, +16384 mirrored. Empty cells and see-through pixels show the built-in ground. One layer only.
+  In a level file: `"tiles": { "sheet": "assets/tiles/ground.png", "tile": 16, "origin": [240, 160], "rows": [[0, 1], [4099]] }`.
+  A sheet in a game's own folder is packed for the browser only under `<assets>/tiles/`.
+- Shadows darken what is painted on the ground and never cover it. `Scene::shadow_edge` (0 to 3 px, 0 by default) dithers a
+  shadow's edge with `Scene::dither`'s pattern; thin shadows such as grass break up at 2 or 3. Try `--shadow-edge 2`.
+- `Ui::disc`, `ring`, `arc`, `pie`, `line`, `slant` and `slant_bar`: angles are radians, 0 straight up, clockwise.
+- With `Play::hud_scale` returning `Some(k)`, `Ui::size` is the window size divided by k: give a whole number, such as
+  `(window[1] / 360.0).floor().max(1.0)`. `--bench --shot` shows such a HUD; `--video` and a window's `--shot` leave it out.
+- Where a slice sits in the atlas changes whenever the assets do: never store atlas coordinates.
 - Starting again keeps the old scene's time of day, weather and dither. If they are part of the game, set `Scene::day` every
   frame in `update` and leave `day_secs` at 0.
 - Trees hide what stands up to about 190 px behind them at the field's tilt. Keep what must be seen clear, and add the player to
@@ -127,9 +167,18 @@ rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version VERSION    # the wasm-bindgen version in Cargo.lock
 node tools/build-web.js                             # builds the games into web/; add a new one to the list in this file
 node tools/serve-web.js                             # then open http://localhost:8080
+node tools/build-lab.js                             # the test page: then open http://localhost:8080/lab.html
+node tools/test-lab.js                              # runs the test page in a hidden Chrome: PASS/FAIL, exit code 1 on a failure
 ```
+
+`web/lab.html` is the browser test page: a tab for every engine feature, each a small live scene of `examples/lab` with a
+list of what to look for. "Run every scene" opens them all and notes which start, draw and stay free of errors; a person
+ticks the rest. After a change to drawing, the UI or `app`, build it and run `node tools/test-lab.js`: it opens no window, runs
+every scene, moves a real pointer over the pointer scene and watches for frames that pop while the camera turns and things
+fall. `--browser edge`, `--dpr 2` and `--phone` (a phone-sized page with touch) run it another way. A new feature gets a scene in
+`examples/lab/main.rs` and a tab in the `TABS` list of `web/lab.html`. Link to one scene with `lab.html#tiles/1`.
 
 ## Before you finish
 
 Run `cargo test --release` and the fight test, and the `--bench` of the game you changed. After a change to drawing also run `--compare`, which should report 0
-pixels off, and look at a picture. Say what you could not check: how a game feels and sounds needs a person.
+pixels off, the `stacks` and `hooks` examples, and look at a picture. Say what you could not check: how a game feels and sounds needs a person.

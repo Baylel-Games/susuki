@@ -5,7 +5,7 @@
 use crate::assets::{self, Assets};
 use crate::files;
 use crate::pad::Pads;
-use crate::render::{self, Globals, Instance, Renderer, SpriteInstance, MAX_LIGHTS, MAX_PUSHERS, PASSES};
+use crate::render::{self, Extras, Globals, Instance, Renderer, SpriteInstance, Stage, Views, MAX_LIGHTS, MAX_PUSHERS, PASSES};
 use crate::sound::Sound;
 use crate::scene::{Camera, Options, Pattern, Scene};
 use crate::sprites;
@@ -60,6 +60,8 @@ pub const OPTIONS: &str = "\
   --dither NAME     how light and fog fade: noise, fine (a 4 x 4 pattern) or coarse (2 x 2). In a window P goes
                     through them. Without it the game decides
   --light-steps N   steps of brightness in a light, 2 to 16
+  --shadow-edge N   px either side of a ground shadow's edge that are dithered, 0 (a hard edge) to 3. Without it the
+                    game decides
   --ui NAME         field: show this screen from the start, for pictures: title, pause, options,
                     controls, won or lost
   --pack FILE       write the assets, levels/ and music/ into one file for a browser build (see tools/build-web.js)
@@ -114,16 +116,23 @@ pub struct Args {
     pub fog: Option<f32>,
     pub dither: Option<Pattern>,
     pub light_steps: Option<f32>,
+    /// `--shadow-edge N`: `Scene::shadow_edge`.
+    pub shadow_edge: Option<f32>,
     pub wav: Option<PathBuf>,
     pub video: Option<PathBuf>,
     pub mute: bool,
     pub frames: Option<usize>,
     pub size: (u32, u32),
+    /// `--size` was given: it then goes before the size a game asks for with `Setup::size`.
+    pub size_given: bool,
     pub scale: Option<f32>,
     pub shot: Option<PathBuf>,
     pub shot_frame: Option<usize>,
     pub script: bool,
+    /// The game's assets folder: `--assets DIR`, or the one the program names.
     pub assets: PathBuf,
+    /// Packs loaded before `assets`, in this order: empty unless the program started with `main_with`.
+    pub shared: Vec<PathBuf>,
     /// `--level FILE` and `--save-level FILE`: what they mean is the program's business.
     pub level: Option<PathBuf>,
     pub save_level: Option<PathBuf>,
@@ -141,6 +150,7 @@ impl Args {
         scene.weather.fog = self.fog.unwrap_or(scene.weather.fog);
         scene.dither.pattern = self.dither.unwrap_or(scene.dither.pattern);
         scene.dither.steps = self.light_steps.unwrap_or(scene.dither.steps);
+        scene.shadow_edge = self.shadow_edge.unwrap_or(scene.shadow_edge);
     }
 }
 
@@ -158,6 +168,13 @@ pub fn parse(list: impl Iterator<Item = String>, help: &str) -> Result<Args, Str
 
 /// The same for a game whose assets are in `dir` unless `--assets` says otherwise.
 pub fn parse_in(dir: &str, list: impl Iterator<Item = String>, help: &str) -> Result<Args, String> {
+    parse_with(&[dir], list, help)
+}
+
+/// The same for a game that loads several packs (`main_with`): the last of `dirs` is the game's own folder, the one
+/// `--assets` replaces; those before it end up in `Args::shared`.
+pub fn parse_with(dirs: &[&str], list: impl Iterator<Item = String>, help: &str) -> Result<Args, String> {
+    let (dir, shared) = dirs.split_last().ok_or("no assets folder was named")?;
     let mut a = Args {
         bench: false,
         compare: false,
@@ -182,16 +199,19 @@ pub fn parse_in(dir: &str, list: impl Iterator<Item = String>, help: &str) -> Re
         fog: None,
         dither: None,
         light_steps: None,
+        shadow_edge: None,
         wav: None,
         video: None,
         mute: false,
         frames: None,
         size: (960, 540),
+        size_given: false,
         scale: None,
         shot: None,
         shot_frame: None,
         script: false,
         assets: PathBuf::from(dir),
+        shared: shared.iter().map(PathBuf::from).collect(),
         level: None,
         save_level: None,
         pack: None,
@@ -230,6 +250,7 @@ pub fn parse_in(dir: &str, list: impl Iterator<Item = String>, help: &str) -> Re
                 })
             }
             "--light-steps" => a.light_steps = Some(value("--light-steps")?.parse::<f32>().map_err(|_| "--light-steps needs a number")?.clamp(2.0, 16.0)),
+            "--shadow-edge" => a.shadow_edge = Some(value("--shadow-edge")?.parse::<f32>().map_err(|_| "--shadow-edge needs a number from 0 to 3")?.clamp(0.0, 3.0)),
             "--scene" => a.scene = Some(value("--scene")?),
             "--frames" => a.frames = Some(value("--frames")?.parse().map_err(|_| "--frames needs a number")?),
             "--scale" => a.scale = Some(value("--scale")?.parse().map_err(|_| "--scale needs a number")?),
@@ -250,6 +271,7 @@ pub fn parse_in(dir: &str, list: impl Iterator<Item = String>, help: &str) -> Re
                 let v = value("--size")?;
                 let (w, h) = v.split_once('x').ok_or("--size needs WxH, for example 960x540")?;
                 a.size = (w.parse().map_err(|_| "--size needs WxH")?, h.parse().map_err(|_| "--size needs WxH")?);
+                a.size_given = true;
             }
             "--help" | "-h" => return Err(help.to_string()),
             other => return Err(format!("unknown option {other}\n\n{help}")),
@@ -308,6 +330,21 @@ pub trait Play {
     fn ui(&mut self, _ui: &mut Ui, _input: &UiInput) -> Ask {
         Ask::Nothing
     }
+    /// Draw the UI at the window's resolution, over the stretched picture, instead of into the picture: text and
+    /// shapes are then as sharp as the screen, however coarse the picture is. Asked every frame with the window's
+    /// size in screen px and the screen px one picture px is; `None` (the default) keeps the UI in the picture.
+    /// `Some(k)` makes one UI px `k` screen px, and then, in `ui`:
+    /// - `Ui::size` is the window's size divided by `k`, and the UI covers the whole window, also the bars beside a
+    ///   picture that does not fill it. `Ui::picture` says where the picture is and `Ui::over` still finds a place
+    ///   in the world;
+    /// - text at scale 1 is `k` screen px to the font px. Give a whole number, or letters come out uneven:
+    ///   `(window[1] / 360.0).floor().max(1.0)` keeps the UI about 360 px tall in any window;
+    /// - `UiInput::pointer` is in the same UI px, anywhere in the window.
+    /// `--bench --shot` shows such a UI as a window `--shot-scale` screen px to the picture px would. `--video`, and
+    /// `--shot` in a window, save the picture alone, without it.
+    fn hud_scale(&self, _window: [f32; 2], _picture_scale: f32) -> Option<f32> {
+        None
+    }
     /// The game has menus of its own: Escape and a gamepad's Start go to `ui` as `back` and do not quit or restart.
     fn has_menu(&self) -> bool {
         false
@@ -317,11 +354,32 @@ pub trait Play {
     fn fixed_camera(&self) -> bool {
         false
     }
-    /// `--bench` only: where the camera looks and how it is turned, for a game that films itself. The camera follows
-    /// `focus` otherwise.
+    /// The game's own camera: where it looks in the world and how it is turned, in radians. Asked every frame after
+    /// `update` or `auto`, in a window and under `--bench`. `None` (the default) leaves the camera to the engine,
+    /// which follows `focus` and lets the keys turn it. A camera given here is not smoothed, not kept inside the
+    /// world (`Setup::keep_in`), and `--turn` and `--look` do not move it.
     fn camera(&self) -> Option<([f32; 2], f32)> {
         None
     }
+    /// The game's own tilt: degrees above the ground the camera looks down from this frame, as `Setup::tilt`
+    /// (`tilted` says what that does to the picture). `None` leaves it to `Setup::tilt` and the T and G keys.
+    /// `--tilt` goes before it.
+    fn tilt(&self) -> Option<f32> {
+        None
+    }
+    /// The frame, after the scene has put its objects and sprites in it and before it is drawn: add instances and
+    /// sprites that are in no `Scene`, take some out, sort them, or change what the shaders are told (a game's
+    /// own light shader reads its numbers from `Globals`). Called for every frame that is drawn, also while paused; a
+    /// frame the window cannot show (its surface was lost) is not drawn.
+    fn frame(&mut self, _frame: &mut Frame) {}
+    /// The game draws a pass of its own into the frame: `pass` is then called.
+    fn has_pass(&self) -> bool {
+        false
+    }
+    /// The game's own drawing, with its own pipelines, into what the engine draws into: called at `Stage::Scene`
+    /// (colour, info and depth are there, the light is still to come) and at `Stage::Picture` (the finished
+    /// picture, before the UI). See `Renderer::draw_with`. Only if `has_pass` is true.
+    fn pass(&mut self, _stage: Stage, _encoder: &mut wgpu::CommandEncoder, _views: &Views) {}
     /// `--bench` only: how fast time goes, 1 as usual, less for slow motion.
     fn pace(&self) -> f32 {
         1.0
@@ -346,6 +404,24 @@ pub trait Play {
     }
 }
 
+/// A frame on its way to the GPU, for `Play::frame`.
+pub struct Frame<'a> {
+    pub assets: &'a Assets,
+    pub scene: &'a Scene,
+    /// How the frame is looked at. Another scene's objects are added with `other.emit(assets, cam, options, instances)`.
+    pub cam: &'a Camera,
+    pub options: &'a Options,
+    /// What the shaders are told: `globals` filled it in from the scene and the camera.
+    pub globals: &'a mut Globals,
+    /// Every slice of every object in view.
+    pub instances: &'a mut Vec<Instance>,
+    /// The solid flat sprites and blob shadows, and the blended ones, drawn in the order they are in.
+    pub sprites: &'a mut Vec<SpriteInstance>,
+    pub effects: &'a mut Vec<SpriteInstance>,
+    /// For `Renderer::write_sprite_cell`, and its device and queue for a game's own buffers.
+    pub renderer: &'a Renderer,
+}
+
 /// A scene to run and how to look at it.
 pub struct Setup {
     pub scene: Scene,
@@ -359,11 +435,19 @@ pub struct Setup {
     pub scale: f32,
     /// Degrees above the ground the camera looks down from, unless `--tilt` says otherwise: see `tilted`.
     pub tilt: f32,
+    /// The game's own ground and colour functions for the light pass, as WGSL source like `shaders/default.wgsl`
+    /// (`Renderer::with_lighting`). Read once, when the program starts: a new start keeps the first.
+    pub lighting: Option<String>,
+    /// A picture of a fixed size in px, whatever the window's: it is drawn as large as fits, a whole number of
+    /// screen px to the px if the window is larger, with bars beside it. The 0 to 4 keys and `scale` then do
+    /// nothing. Without it the picture is the window's size divided by `scale`. Under `--bench`, `--size` goes
+    /// before it. Read once, like `lighting`.
+    pub size: Option<(u32, u32)>,
 }
 
 impl Setup {
     pub fn new(scene: Scene) -> Setup {
-        Setup { scene, play: None, tour: false, keep_in: false, scale: 2.0, tilt: default_tilt() }
+        Setup { scene, play: None, tour: false, keep_in: false, scale: 2.0, tilt: default_tilt(), lighting: None, size: None }
     }
 }
 
@@ -381,6 +465,13 @@ pub fn follow(center: &mut [f32; 2], to: [f32; 2], dt: f32) {
     let k = 1.0 - (-9.0 * dt).exp();
     center[0] += (to[0] - center[0]) * k;
     center[1] += (to[1] - center[1]) * k;
+}
+
+/// Screen px to the picture px at which a picture of a fixed size is drawn in a window: as large as fits, and a
+/// whole number when the window is at least as large as the picture.
+pub fn fit(picture: (u32, u32), window: (u32, u32)) -> f32 {
+    let by = (window.0 as f32 / picture.0.max(1) as f32).min(window.1 as f32 / picture.1.max(1) as f32);
+    if by >= 1.0 { by.floor() } else { by.max(1e-3) }
 }
 
 /// A camera middle moved, if need be, to where its picture shows nothing past the world's edge. Where the world is
@@ -451,6 +542,10 @@ pub fn globals(assets: &Assets, scene: &Scene, cam: &Camera, lit: bool, outline:
         wind2: [wind.gust_len, wind.gust_speed, scene.pushers.len().min(MAX_PUSHERS) as f32, 0.0],
         pushers,
         blink,
+        // the renderer fills these in from the map it was given: see `Renderer::set_tiles`
+        tiles: [0.0; 4],
+        tiles2: [0.0; 4],
+        shadow: [scene.shadow_edge.clamp(0.0, 3.0).round(), 0.0, 0.0, 0.0],
     }
 }
 
@@ -462,11 +557,27 @@ fn tour(scene: &Scene, t: f32) -> ([f32; 2], f32) {
 
 /// A renderer with no window.
 pub fn headless(assets: &Assets, size: (u32, u32)) -> Result<Renderer, String> {
+    headless_lit(assets, size, None)
+}
+
+/// A renderer with no window and, if given, a game's own light shader (`Setup::lighting`).
+pub fn headless_lit(assets: &Assets, size: (u32, u32), lighting: Option<&str>) -> Result<Renderer, String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let (adapter, device, queue) = pollster::block_on(render::open_gpu(&instance, None))?;
     let info = adapter.get_info();
     println!("adapter: {} ({:?})", info.name, info.backend);
-    Renderer::new(&adapter, device, queue, assets, None, size)
+    match lighting {
+        Some(lighting) => Renderer::with_lighting(&adapter, device, queue, assets, None, size, lighting),
+        None => Renderer::new(&adapter, device, queue, assets, None, size),
+    }
+}
+
+/// Draws a frame, with the game's own pass in it if it has one.
+fn draw(renderer: &mut Renderer, play: &mut Option<Box<dyn Play>>, globals: &Globals, instances: &[Instance], solid: &[SpriteInstance], effects: &[SpriteInstance], window: Option<(&wgpu::TextureView, bool)>) {
+    match play.as_mut().filter(|play| play.has_pass()) {
+        Some(play) => renderer.draw_with(globals, instances, solid, effects, window, &mut |stage, encoder, views| play.pass(stage, encoder, views)),
+        None => renderer.draw(globals, instances, solid, effects, window),
+    }
 }
 
 fn mean(v: &[f32]) -> f32 {
@@ -474,9 +585,9 @@ fn mean(v: &[f32]) -> f32 {
 }
 
 fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
-    let Setup { mut scene, mut play, tour: touring, keep_in: kept, tilt, .. } = make(args, assets)?;
+    let Setup { mut scene, mut play, tour: touring, keep_in: kept, tilt, lighting, size, .. } = make(args, assets)?;
     args.set_up(&mut scene);
-    let mut renderer = headless(assets, args.size)?;
+    let mut renderer = headless_lit(assets, if args.size_given { args.size } else { size.unwrap_or(args.size) }, lighting.as_deref())?;
     if args.fit {
         let want = (scene.world[0].ceil() as u32 + 64, (scene.world[1] * SQUASH).ceil() as u32 + 320);
         renderer.resize(want);
@@ -485,8 +596,8 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         }
     }
     let (w, h) = renderer.size();
-    let (squash, spacing) = tilted(args.tilt.unwrap_or(tilt));
-    let opts = Options { spacing, top_first: args.top_first };
+    let (mut squash, mut spacing) = tilted(args.tilt.unwrap_or(tilt));
+    let mut opts = Options { spacing, top_first: args.top_first };
     // a game runs until its script is through, unless told how long
     let frames = args.frames.unwrap_or(if play.is_some() { 3000 } else { 300 });
     let warm = 20.min(frames / 2);
@@ -500,10 +611,13 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     let mut film = args.video.as_ref().map(|path| Film::new(path, (w, h), args.shot_scale.max(1))).transpose()?;
     let mut instances: Vec<Instance> = Vec::new();
     let (mut solid, mut effects): (Vec<SpriteInstance>, Vec<SpriteInstance>) = (Vec::new(), Vec::new());
+    let mut extras = Extras::default();
     let (mut build, mut send, mut total, mut seen, mut drawn) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut flat, mut particles) = (Vec::new(), Vec::new());
     let mut passes = [0f32; PASSES];
     let mut pass_frames = 0;
+    // the game's UI is drawn at the window's resolution, this many screen px to the UI px
+    let mut hud = None;
 
     for n in 0..frames {
         let dt = play.as_ref().map_or(1.0, |play| play.pace()) / 60.0;
@@ -517,6 +631,10 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
                 sound.advance(1.0 / 60.0);
             }
             played.push(t.elapsed().as_secs_f32() * 1e3);
+            if let (None, Some(tilt)) = (args.tilt, play.tilt()) {
+                (squash, spacing) = tilted(tilt);
+                opts.spacing = spacing;
+            }
             follow(&mut follower, play.focus(), 1.0 / 60.0);
             if kept {
                 follower = keep_in(follower, [w as f32, h as f32], args.turn.to_radians(), squash, scene.world);
@@ -542,22 +660,46 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         };
         let cam = Camera { center, angle, view: [w as f32, h as f32], squash, shake: if args.shake { scene.shake.offset } else { [0.0, 0.0] } };
         let t0 = Instant::now();
-        let in_view = scene.emit(assets, &cam, &opts, &mut instances);
-        let flat_seen = scene.emit_sprites(assets, &cam, &mut solid, &mut effects);
+        let in_view = scene.emit_with(assets, &cam, &opts, &mut instances, &mut extras);
+        let flat_seen = scene.emit_sprites_with(assets, &cam, &mut solid, &mut effects, &mut extras);
         let t1 = Instant::now();
         if let Some(play) = &mut play {
-            ui.clear(cam.view);
+            // a UI at the window's resolution is drawn as a window --shot-scale screen px to the px would show it
+            let zoom = args.shot_scale.max(1) as f32;
+            hud = play.hud_scale([cam.view[0] * zoom, cam.view[1] * zoom], zoom).filter(|k| k.is_finite() && *k > 0.0);
+            match hud {
+                Some(k) => ui.clear_screen([cam.view[0] * zoom, cam.view[1] * zoom], k, [0.0, 0.0, cam.view[0] * zoom, cam.view[1] * zoom], zoom),
+                None => ui.clear(cam.view),
+            }
             ui.view = View { center, angle, squash, rise: spacing };
             play.ui(&mut ui, &UiInput { dt: 1.0 / 60.0, ..UiInput::default() });
-            renderer.set_ui(&ui.quads);
+            match hud {
+                Some(_) => {
+                    renderer.set_ui(&[]);
+                    renderer.set_hud(&ui.quads, ui.size);
+                }
+                None => {
+                    renderer.set_hud(&[], ui.size);
+                    renderer.set_ui(&ui.quads);
+                }
+            }
         }
-        renderer.draw(&globals(assets, &scene, &cam, args.lit, true), &instances, &solid, &effects, None);
+        renderer.set_extras(&extras);
+        renderer.set_tiles(scene.tiles.as_ref())?;
+        let mut told = globals(assets, &scene, &cam, args.lit, true);
+        if let Some(play) = &mut play {
+            play.frame(&mut Frame { assets, scene: &scene, cam: &cam, options: &opts, globals: &mut told, instances: &mut instances, sprites: &mut solid, effects: &mut effects, renderer: &renderer });
+        }
+        draw(&mut renderer, &mut play, &told, &instances, &solid, &effects, None);
         let t_sent = Instant::now();
         renderer.wait();
         let t2 = Instant::now();
         if let (Some(path), true) = (&args.shot, args.shot_frame == Some(n + 1)) {
-            save_shot(path, &renderer.read_picture(), w, h, args.shot_scale)?;
+            shot(path, &mut renderer, hud.is_some(), args.shot_scale)?;
             println!("saved {} (frame {})", path.display(), n + 1);
+        }
+        if n == 0 && film.is_some() && hud.is_some() {
+            println!("note: --video films the picture alone, without the UI this game draws at the window's resolution (Play::hud_scale). --shot shows it.");
         }
         if let Some(film) = &mut film {
             film.add(&renderer.read_picture(), beside)?;
@@ -570,7 +712,7 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         send.push((t_sent - t1).as_secs_f32() * 1e3);
         total.push((t2 - t0).as_secs_f32() * 1e3);
         seen.push(in_view as f32);
-        drawn.push(instances.len() as f32);
+        drawn.push((instances.len() + extras.slices()) as f32);
         flat.push(flat_seen.0 as f32);
         particles.push(flat_seen.1 as f32);
         if let Some(p) = renderer.pass_times() {
@@ -617,7 +759,7 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         println!("GPU passes: this adapter has no timestamp queries");
     }
     if let (Some(path), None) = (&args.shot, args.shot_frame) {
-        save_shot(path, &renderer.read_picture(), w, h, args.shot_scale)?;
+        shot(path, &mut renderer, hud.is_some(), args.shot_scale)?;
         println!("saved {}", path.display());
     }
     if let Some(play) = &play {
@@ -626,6 +768,17 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Saves the last frame drawn: the picture with every px `scale` x `scale`, or, for a game whose UI is drawn at
+/// the window's resolution, what a window `scale` screen px to the px would show.
+fn shot(path: &std::path::Path, renderer: &mut Renderer, hud: bool, scale: u32) -> Result<(), String> {
+    if hud {
+        let (rgba, w, h) = renderer.read_screen(scale);
+        return render::write_png(path, &rgba, w, h);
+    }
+    let (w, h) = renderer.size();
+    save_shot(path, &renderer.read_picture(), w, h, scale)
 }
 
 /// A video on its way to ffmpeg.
@@ -719,7 +872,7 @@ fn compare(args: &Args, assets: &Assets) -> Result<(), String> {
             renderer.draw(&globals(assets, &scene, &cam, true, true), &instances, &[], &[], None);
             let got = renderer.read_picture();
             render::write_png(&PathBuf::from(format!("out/{}-{n}.png", def.id)), &got, v, v)?;
-            let (want, rw, rh) = assets::read_png(&args.assets.join(format!("ref/{}-{n}.png", def.id)))?;
+            let (want, rw, rh) = assets::read_png(&assets.dirs[def.pack].join(format!("ref/{}-{n}.png", def.id)))?;
             if (rw, rh) != (v, v) {
                 return Err(format!("ref/{}-{n}.png is {rw} x {rh}, expected {v} x {v}", def.id));
             }
@@ -749,6 +902,8 @@ struct Demo {
     /// The game plays itself instead of taking the keys (`--script`).
     script: bool,
     keep_in: bool,
+    /// The picture's size, if the game asked for one (`Setup::size`).
+    fixed: Option<(u32, u32)>,
     /// Primary, secondary and start again were pressed since the last frame.
     pressed: [bool; 3],
     skills: [bool; 3],
@@ -765,6 +920,7 @@ struct Demo {
     /// The game asked to close the window.
     quit: bool,
     instances: Vec<Instance>,
+    extras: Extras,
     solid: Vec<SpriteInstance>,
     effects: Vec<SpriteInstance>,
     keys: HashSet<KeyCode>,
@@ -838,8 +994,11 @@ impl App<'_> {
         surface.configure(&device, &config);
         let info = adapter.get_info();
         println!("adapter: {} ({:?}), window format {:?}", info.name, info.backend, config.format);
-        let renderer = Renderer::new(&adapter, device, queue, &self.assets, Some(config.format), (64, 64))?;
-        let Setup { mut scene, play, tour, keep_in, scale, tilt } = (self.make)(&self.args, &self.assets)?;
+        let Setup { mut scene, play, tour, keep_in, scale, tilt, lighting, size } = (self.make)(&self.args, &self.assets)?;
+        let renderer = match &lighting {
+            Some(lighting) => Renderer::with_lighting(&adapter, device, queue, &self.assets, Some(config.format), (64, 64), lighting)?,
+            None => Renderer::new(&adapter, device, queue, &self.assets, Some(config.format), (64, 64))?,
+        };
         self.args.set_up(&mut scene);
         let now = Instant::now();
         let mut sound = Sound::default();
@@ -857,6 +1016,7 @@ impl App<'_> {
             script: self.args.script && play.is_some(),
             play,
             keep_in,
+            fixed: size,
             pressed: [false; 3],
             skills: [false; 3],
             pads: Pads::new(),
@@ -866,6 +1026,7 @@ impl App<'_> {
             mouse_down: false,
             quit: false,
             instances: Vec::new(),
+            extras: Extras::default(),
             solid: Vec::new(),
             effects: Vec::new(),
             keys: HashSet::new(),
@@ -921,7 +1082,7 @@ impl Demo {
         ui_in.dt = dt;
         ui_in.accept |= pad.primary;
         ui_in.back |= pad.restart;
-        let (squash, spacing) = tilted(self.tilt);
+        let (squash, _) = tilted(self.tilt);
         if self.keys.contains(&KeyCode::KeyN) {
             // a day in ten seconds while N is held
             self.scene.day = Some((self.scene.day.unwrap_or(0.75) + dt / 10.0).rem_euclid(1.0));
@@ -940,6 +1101,8 @@ impl Demo {
                 (self.scene, self.play) = (scene, Some(play));
             }
         }
+        // the game says where the camera is
+        let mut directed = false;
         if let Some(play) = &mut self.play {
             // the keys drive the player, as seen on screen, and the camera goes after them
             self.angle += spin * 1.5 * dt;
@@ -954,6 +1117,12 @@ impl Demo {
                 self.sound.tick(dt);
             }
             follow(&mut self.center, play.focus(), dt);
+            if let Some((at, angle)) = play.camera() {
+                (self.center, self.angle, directed) = (at, angle, true);
+            }
+            if let (None, Some(tilt)) = (args.tilt, play.tilt()) {
+                self.tilt = tilt.clamp(MIN_TILT, 90.0);
+            }
         } else if self.auto {
             (self.center, self.angle) = tour(&self.scene, self.scene.time);
         } else {
@@ -965,35 +1134,53 @@ impl Demo {
             self.angle += spin * dt;
         }
 
+        // the game may have tilted the camera
+        let (squash, spacing) = tilted(self.tilt);
         // The picture is the largest that fits the window at a whole `scale` screen px to the px, drawn in the
         // middle of it: stretched over the whole window, some columns of px would come out narrower than others.
-        let size = (((self.config.width as f32 / self.scale).floor() as u32).max(1), ((self.config.height as f32 / self.scale).floor() as u32).max(1));
+        // A picture of a fixed size is drawn as large as fits.
+        let scale = self.fixed.map_or(self.scale, |fixed| fit(fixed, (self.config.width, self.config.height)));
+        let size = self.fixed.unwrap_or((((self.config.width as f32 / scale).floor() as u32).max(1), ((self.config.height as f32 / scale).floor() as u32).max(1)));
         self.renderer.resize(size);
         let (w, h) = self.renderer.size();
-        let on_screen = [(w as f32 * self.scale).min(self.config.width as f32), (h as f32 * self.scale).min(self.config.height as f32)];
+        let on_screen = [(w as f32 * scale).min(self.config.width as f32), (h as f32 * scale).min(self.config.height as f32)];
         let corner = [((self.config.width as f32 - on_screen[0]) * 0.5).floor(), ((self.config.height as f32 - on_screen[1]) * 0.5).floor()];
         self.renderer.blit_area = Some([corner[0], corner[1], on_screen[0], on_screen[1]]);
-        if self.keep_in {
+        if self.keep_in && !directed {
             self.center = keep_in(self.center, [w as f32, h as f32], self.angle, squash, self.scene.world);
         }
         let center = if self.play.is_some() { whole(self.center) } else { self.center };
         let cam = Camera { center, angle: self.angle, view: [w as f32, h as f32], squash, shake: self.scene.shake.offset };
         let t0 = Instant::now();
-        let seen = self.scene.emit(assets, &cam, &Options { spacing, top_first }, &mut self.instances);
-        self.scene.emit_sprites(assets, &cam, &mut self.solid, &mut self.effects);
+        let seen = self.scene.emit_with(assets, &cam, &Options { spacing, top_first }, &mut self.instances, &mut self.extras);
+        self.scene.emit_sprites_with(assets, &cam, &mut self.solid, &mut self.effects, &mut self.extras);
         let build = t0.elapsed().as_secs_f32() * 1e3;
 
         // the game's UI, over the picture; the mouse is given in the picture's px
         if let Some(play) = &mut self.play {
-            ui_in.pointer = self.cursor.map(|c| [(c[0] - corner[0]) / self.scale, (c[1] - corner[1]) / self.scale]).filter(|p| p[0] >= 0.0 && p[1] >= 0.0 && p[0] < w as f32 && p[1] < h as f32);
-            self.ui.clear([w as f32, h as f32]);
+            let window = [self.config.width as f32, self.config.height as f32];
+            let hud = play.hud_scale(window, scale).filter(|k| k.is_finite() && *k > 0.0);
+            if let Some(k) = hud {
+                // a UI at the window's resolution: it covers the whole window, and the mouse is given in its px
+                ui_in.pointer = self.cursor.map(|c| [c[0] / k, c[1] / k]);
+                self.ui.clear_screen(window, k, [corner[0], corner[1], on_screen[0], on_screen[1]], scale);
+            } else {
+                ui_in.pointer = self.cursor.map(|c| [(c[0] - corner[0]) / scale, (c[1] - corner[1]) / scale]).filter(|p| p[0] >= 0.0 && p[1] >= 0.0 && p[0] < w as f32 && p[1] < h as f32);
+                self.ui.clear([w as f32, h as f32]);
+            }
             self.ui.view = View { center, angle: self.angle, squash, rise: spacing };
             match play.ui(&mut self.ui, &if self.script { UiInput { dt, ..UiInput::default() } } else { ui_in }) {
                 Ask::Restart => self.pressed[2] = true,
                 Ask::Quit => self.quit = true,
                 Ask::Nothing => {}
             }
-            self.renderer.set_ui(&self.ui.quads);
+            if hud.is_some() {
+                self.renderer.set_ui(&[]);
+                self.renderer.set_hud(&self.ui.quads, self.ui.size);
+            } else {
+                self.renderer.set_hud(&[], self.ui.size);
+                self.renderer.set_ui(&self.ui.quads);
+            }
         }
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -1004,7 +1191,16 @@ impl Demo {
             _ => return,
         };
         let view = texture.texture.create_view(&Default::default());
-        self.renderer.draw(&globals(assets, &self.scene, &cam, self.lit, self.outline), &self.instances, &self.solid, &self.effects, Some((&view, self.scale < 1.0)));
+        self.renderer.set_extras(&self.extras);
+        if let Err(e) = self.renderer.set_tiles(self.scene.tiles.as_ref()) {
+            eprintln!("{e}");
+        }
+        let mut told = globals(assets, &self.scene, &cam, self.lit, self.outline);
+        if let Some(play) = &mut self.play {
+            let options = Options { spacing, top_first };
+            play.frame(&mut Frame { assets, scene: &self.scene, cam: &cam, options: &options, globals: &mut told, instances: &mut self.instances, sprites: &mut self.solid, effects: &mut self.effects, renderer: &self.renderer });
+        }
+        draw(&mut self.renderer, &mut self.play, &told, &self.instances, &self.solid, &self.effects, Some((&view, scale < 1.0)));
         self.renderer.queue.present(texture);
         self.frame += 1;
         if self.frame % 30 == 0 {
@@ -1097,7 +1293,7 @@ impl ApplicationHandler for App<'_> {
         }
         let Some(demo) = &mut self.demo else { return };
         // a browser allows sound only once the page has been touched, so the device is opened at a press
-        let touched = matches!(&event, WindowEvent::MouseInput { state: ElementState::Released, .. } | WindowEvent::KeyboardInput { event: winit::event::KeyEvent { state: ElementState::Pressed, .. }, .. });
+        let touched = matches!(&event, WindowEvent::MouseInput { state: ElementState::Released, .. } | WindowEvent::Touch(winit::event::Touch { phase: winit::event::TouchPhase::Ended, .. }) | WindowEvent::KeyboardInput { event: winit::event::KeyEvent { state: ElementState::Pressed, .. }, .. });
         if touched && demo.audible {
             demo.sound.open();
         }
@@ -1116,6 +1312,21 @@ impl ApplicationHandler for App<'_> {
                 demo.ui_in.moved = true;
             }
             WindowEvent::CursorLeft { .. } => demo.cursor = None,
+            // a finger is the pointer with the left button held. The pointer stays where the finger left the screen:
+            // a tap can start and end between two frames, and the UI must still find it over what was tapped
+            WindowEvent::Touch(touch) => {
+                demo.cursor = Some([touch.location.x as f32, touch.location.y as f32]);
+                demo.ui_in.moved = true;
+                match touch.phase {
+                    winit::event::TouchPhase::Started => {
+                        demo.pressed[0] = true;
+                        demo.ui_in.click = true;
+                        demo.mouse_down = true;
+                    }
+                    winit::event::TouchPhase::Moved => {}
+                    winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled => demo.mouse_down = false,
+                }
+            }
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
                 demo.config.width = size.width;
                 demo.config.height = size.height;
@@ -1231,28 +1442,57 @@ pub fn run(title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make:
 }
 
 /// The flat sprites to use: those `--sprites` names, or else the shared ones when the assets folder has none.
+/// A game with several packs gets the sprites of every pack that has some (`assets::load_packs`): none is named.
 fn sprite_dir(args: &Args) -> Option<PathBuf> {
+    if !args.shared.is_empty() {
+        return args.sprites.clone();
+    }
     let shared = std::path::Path::new(SHARED).join("sprites");
     let none = !files::is_file(&args.assets.join("sprites/sprites.json"));
     args.sprites.clone().or_else(|| (none && files::is_file(&shared.join("sprites.json"))).then_some(shared))
 }
 
+/// Every pack the program loads, in order: the shared ones, then the game's own folder.
+fn packs(args: &Args) -> Vec<&std::path::Path> {
+    args.shared.iter().chain([&args.assets]).map(|p| p.as_path()).collect()
+}
+
+/// Loads the packs `args` names as one set of assets.
+fn load(args: &Args, sprites: Option<&std::path::Path>) -> Result<Assets, String> {
+    assets::load_packs(&packs(args), sprites)
+}
+
 /// `run` for a game whose assets are in `dir` unless `--assets` says otherwise.
 pub fn run_in(dir: &str, title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make: Make) -> Result<(), String> {
-    let args = parse_in(dir, std::env::args().skip(1), help)?;
+    run_with(&[dir], title, help, needs_sprites, make)
+}
+
+/// `run` for a game that loads several packs as one: see `main_with`.
+pub fn run_with(dirs: &[&str], title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make: Make) -> Result<(), String> {
+    let args = parse_with(dirs, std::env::args().skip(1), help)?;
     let mut sprite_dir = sprite_dir(&args);
     if let Some(to) = &args.pack {
-        let n = crate::files::write_pack(&[&args.assets.join("objects.json"), &args.assets.join("sheets"), sprite_dir.as_ref().unwrap_or(&args.assets.join("sprites")), std::path::Path::new("levels"), std::path::Path::new("music")], to)?;
+        // of every pack what loading reads: its objects, its sheets and its sprites (or the sprites named instead)
+        let mut from = Vec::new();
+        for dir in packs(&args) {
+            from.extend([dir.join("objects.json"), dir.join("sheets"), dir.join("tiles")]);
+            if sprite_dir.is_none() {
+                from.push(dir.join("sprites"));
+            }
+        }
+        from.extend(sprite_dir.clone());
+        from.extend([PathBuf::from("levels"), PathBuf::from("music")]);
+        let n = crate::files::write_pack(&from.iter().map(|p| p.as_path()).collect::<Vec<_>>(), to)?;
         println!("{n} files packed into {}", to.display());
         return Ok(());
     }
-    if needs_sprites(&args) && sprite_dir.is_none() && !args.assets.join("sprites/sprites.json").is_file() {
+    if needs_sprites(&args) && sprite_dir.is_none() && !packs(&args).iter().any(|dir| dir.join("sprites/sprites.json").is_file()) {
         let dir = PathBuf::from("out/sprites");
         sprites::write_placeholders(&dir)?;
         println!("no sprite art yet: using stand-in sheets drawn into {}", dir.display());
         sprite_dir = Some(dir);
     }
-    let assets = assets::load(&args.assets, sprite_dir.as_deref())?;
+    let assets = load(&args, sprite_dir.as_deref())?;
     if args.compare {
         return compare(&args, &assets);
     }
@@ -1294,6 +1534,14 @@ pub fn web(title: &str, pack: &[u8], make: Make<'static>) {
 /// `web` for a game that starts with `main_in`: `dir` is the same folder.
 #[cfg(target_arch = "wasm32")]
 pub fn web_in(dir: &str, title: &str, pack: &[u8], make: Make<'static>) {
+    web_with(&[dir], title, pack, make);
+}
+
+/// `web` for a game that starts with `main_with`: `dirs` are the same folders, and `pack` (which the game's own
+/// `--pack` wrote) holds them all.
+#[cfg(target_arch = "wasm32")]
+pub fn web_with(dirs: &[&str], title: &str, pack: &[u8], make: Make<'static>) {
+    let dirs: Vec<String> = dirs.iter().map(|d| d.to_string()).collect();
     console_error_panic_hook::set_once();
     let start = || -> Result<(), String> {
         crate::files::mount(pack)?;
@@ -1306,8 +1554,8 @@ pub fn web_in(dir: &str, title: &str, pack: &[u8], make: Make<'static>) {
                 list.push(value.to_string());
             }
         }
-        let args = parse_in(dir, list.into_iter(), "")?;
-        let assets = assets::load(&args.assets, sprite_dir(&args).as_deref())?;
+        let args = parse_with(&dirs.iter().map(|d| d.as_str()).collect::<Vec<_>>(), list.into_iter(), "")?;
+        let assets = load(&args, sprite_dir(&args).as_deref())?;
         let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
         let app = App { title: title.to_string(), args, assets, make, demo: None, error: None, waiting: Default::default() };
         use winit::platform::web::EventLoopExtWebSys;
@@ -1327,8 +1575,69 @@ pub fn main(title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make
 /// `main` for a game with objects of its own: its assets are in `dir` (written by `tools/export.js --out`) unless
 /// `--assets` says otherwise. Without flat sprites there, those in `assets/sprites` are used.
 pub fn main_in(dir: &str, title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make: Make) {
-    if let Err(e) = run_in(dir, title, help, needs_sprites, make) {
+    main_with(&[dir], title, help, needs_sprites, make);
+}
+
+/// `main` for a game that loads several packs as one set of assets, for example
+/// `app::main_with(&["assets", "examples/NAME/assets"], ...)`: the shared objects, then a folder that holds only the
+/// game's own (written by `tools/export.js --out examples/NAME/assets --over assets` from the game's pages alone).
+///
+/// The objects of the first pack keep the indices they have without the second, and the flat sprites of every pack
+/// that has some are loaded the same way. An id may be in one pack only, unless the later pack was exported with
+/// `--replace ID` to draw its object in the other's place: `assets::load_packs` has the rules. The last folder is the
+/// game's own, the one `--assets` replaces; `--pack` packs all of them for `web_with`.
+pub fn main_with(dirs: &[&str], title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make: Make) {
+    if let Err(e) = run_with(dirs, title, help, needs_sprites, make) {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fixed_picture_is_drawn_as_large_as_fits_at_whole_px() {
+        assert_eq!(fit((640, 360), (1920, 1080)), 3.0);
+        assert_eq!(fit((640, 360), (1600, 900)), 2.0);
+        // the narrower side decides
+        assert_eq!(fit((640, 360), (1920, 800)), 2.0);
+        assert_eq!(fit((640, 360), (640, 360)), 1.0);
+        // a window smaller than the picture shows all of it, smaller
+        assert_eq!(fit((640, 360), (320, 360)), 0.5);
+        assert!(fit((640, 360), (0, 0)) > 0.0);
+    }
+
+    #[test]
+    fn size_is_known_to_be_given_and_a_setup_asks_for_nothing_by_itself() {
+        let args = |list: &str| parse(list.split_whitespace().map(str::to_string), "").unwrap();
+        assert!(!args("--bench").size_given);
+        let sized = args("--bench --size 400x225");
+        assert!(sized.size_given && sized.size == (400, 225));
+        let setup = Setup::new(Scene::new(Vec::new(), [100.0, 100.0], None, Default::default()));
+        assert!(setup.lighting.is_none() && setup.size.is_none());
+    }
+
+    /// A game that implements only what it must gets the engine's camera, light and UI.
+    #[test]
+    fn the_hooks_are_off_unless_a_game_turns_them_on() {
+        struct Plain;
+        impl Play for Plain {
+            fn update(&mut self, _: &mut Scene, _: &Assets, _: &Keys, _: f32, _: f32) {}
+            fn auto(&mut self, _: &mut Scene, _: &Assets, _: f32, _: f32) {}
+            fn done(&self) -> bool {
+                true
+            }
+            fn report(&self, _: bool) -> bool {
+                true
+            }
+            fn focus(&self) -> [f32; 2] {
+                [0.0, 0.0]
+            }
+        }
+        let plain = Plain;
+        assert!(plain.camera().is_none() && plain.tilt().is_none() && !plain.has_pass());
+        assert!(plain.hud_scale([1920.0, 1080.0], 3.0).is_none());
     }
 }

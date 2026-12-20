@@ -10,6 +10,7 @@
 //! - `save`: a game's progress as versioned JSON, with a backup: files on native targets, local storage in a browser.
 //! - `pad`: gamepads.
 //! - `sound`: clips, music, and wind and rain that follow the scene's weather.
+//! - `tiles`: a ground layer painted from a sheet of pixel-art tiles: paths, floors, markings.
 //! - `ui`: rectangles, bars, text and menus in the picture's own pixels.
 //! - `app`: a window, an off-screen benchmark and the picture comparison, to run a scene with.
 //!
@@ -29,4 +30,5 @@ pub mod save;
 pub mod scene;
 pub mod sound;
 pub mod sprites;
+pub mod tiles;
 pub mod ui;

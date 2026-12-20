@@ -42,6 +42,8 @@ field [options]
                     script plays it (run at a wall, dash, slash out of and in range, kill, be hit) and prints
                     PASS or FAIL lines; the exit code is 1 if any check fails
                     reel-NAME: a shot of the trailer, see tools/make-reel.js
+                    tiles: no game, a picture of the ground tile layer: stone paths, a checkered floor and painted
+                    markings laid over a meadow, from levels/tiles.json (made by tools/make-tiles.js)
   --level FILE      field: play this level file (default levels/field.json; if that is missing the field is planted by rule)
   --save-level FILE field: plant the field by rule and write it as a level file
 ";
@@ -271,7 +273,11 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
             let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Test(Script::new(&arena, dummy)), Screen::Playing, settings(args)));
             Ok(Setup { play: Some(play), ..Setup::new(scene) })
         }
-        other => Err(format!("unknown scene {other}: there are field and fight-test")),
+        "tiles" => {
+            let file = args.level.clone().unwrap_or_else(|| std::path::PathBuf::from("levels/tiles.json"));
+            Ok(Setup::new(Level::load(&file)?.scene(assets)?))
+        }
+        other => Err(format!("unknown scene {other}: there are field, fight-test and tiles")),
     }
 }
 
