@@ -1443,7 +1443,7 @@ mod tests {
 
     fn box_def(w: u32, h: u32, top: u32) -> ObjectDef {
         ObjectDef {
-            id: String::new(), of: String::new(), size: 1.0, w, h, count: top, view: 1, pos: [0.0; 2], shadow_slice: 0, light_scale: 1, loop_secs: 1.0, fps: 1.0, rate: 1.0,
+            id: String::new(), of: String::new(), size: 1.0, pack: 0, w, h, count: top, view: 1, pos: [0.0; 2], shadow_slice: 0, light_scale: 1, loop_secs: 1.0, fps: 1.0, rate: 1.0,
             bob: None, sway: 0.0, solid: None, parts: Vec::new(), paints: Vec::new(), radius: 1.0, top,
         }
     }
@@ -1573,7 +1573,7 @@ mod tests {
     fn moving_parts_and_bob_follow_the_clock_backwards() {
         // curves loop, so a clock at -t reads the curve where one at loop - t does
         let def = ObjectDef {
-            id: String::new(), of: String::new(), size: 1.0, w: 1, h: 1, count: 1, view: 1, pos: [0.0; 2], shadow_slice: 0, light_scale: 1, loop_secs: 2.0, fps: 1.0, rate: 2.0,
+            id: String::new(), of: String::new(), size: 1.0, pack: 0, w: 1, h: 1, count: 1, view: 1, pos: [0.0; 2], shadow_slice: 0, light_scale: 1, loop_secs: 2.0, fps: 1.0, rate: 2.0,
             bob: Some(vec![0.0, 1.0, 2.0, 3.0, 0.0]), sway: 0.0, solid: None, parts: Vec::new(), paints: Vec::new(), radius: 1.0, top: 1,
         };
         assert!((def.curve(&def.bob, -0.5) - def.curve(&def.bob, 1.5)).abs() < 1e-5);

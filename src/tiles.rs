@@ -636,7 +636,7 @@ mod tests {
         let mut renderer = crate::app::headless(&assets, (160, 160)).unwrap();
         let mut map = TileMap::covering(TileSheet::load(Path::new("assets/tiles/ground.png"), 16).unwrap(), [160.0, 160.0]);
         map.fill([0, 0], [9, 9], Tile::new(13));
-        let flyer = Object { def: assets.def("gunship").unwrap(), paint: 0, pos: [70.0, 60.0], turn: 0.5, alt: 84.0, phase: 0.0, motion: Motion::Still, sway: None, flash: 0.0, solid: None, scale: 1.0 };
+        let flyer = Object { def: assets.def("gunship").unwrap(), paint: 0, pos: [70.0, 60.0], turn: 0.5, alt: 84.0, phase: 0.0, motion: Motion::Still, sway: None, flash: 0.0, solid: None, scale: 1.0, ..Object::default() };
         let mut scene = Scene::new(Vec::new(), [160.0, 160.0], None, Default::default());
         scene.tiles = Some(map);
         let cam = Camera { center: [80.0, 80.0], angle: 0.0, view: [160.0, 160.0], squash: 1.0, shake: [0.0, 0.0] };
