@@ -60,6 +60,8 @@ pub const OPTIONS: &str = "\
   --dither NAME     how light and fog fade: noise, fine (a 4 x 4 pattern) or coarse (2 x 2). In a window P goes
                     through them. Without it the game decides
   --light-steps N   steps of brightness in a light, 2 to 16
+  --shadow-edge N   px either side of a ground shadow's edge that are dithered, 0 (a hard edge) to 3. Without it the
+                    game decides
   --ui NAME         field: show this screen from the start, for pictures: title, pause, options,
                     controls, won or lost
   --pack FILE       write the assets, levels/ and music/ into one file for a browser build (see tools/build-web.js)
@@ -114,6 +116,8 @@ pub struct Args {
     pub fog: Option<f32>,
     pub dither: Option<Pattern>,
     pub light_steps: Option<f32>,
+    /// `--shadow-edge N`: `Scene::shadow_edge`.
+    pub shadow_edge: Option<f32>,
     pub wav: Option<PathBuf>,
     pub video: Option<PathBuf>,
     pub mute: bool,
@@ -141,6 +145,7 @@ impl Args {
         scene.weather.fog = self.fog.unwrap_or(scene.weather.fog);
         scene.dither.pattern = self.dither.unwrap_or(scene.dither.pattern);
         scene.dither.steps = self.light_steps.unwrap_or(scene.dither.steps);
+        scene.shadow_edge = self.shadow_edge.unwrap_or(scene.shadow_edge);
     }
 }
 
@@ -182,6 +187,7 @@ pub fn parse_in(dir: &str, list: impl Iterator<Item = String>, help: &str) -> Re
         fog: None,
         dither: None,
         light_steps: None,
+        shadow_edge: None,
         wav: None,
         video: None,
         mute: false,
@@ -230,6 +236,7 @@ pub fn parse_in(dir: &str, list: impl Iterator<Item = String>, help: &str) -> Re
                 })
             }
             "--light-steps" => a.light_steps = Some(value("--light-steps")?.parse::<f32>().map_err(|_| "--light-steps needs a number")?.clamp(2.0, 16.0)),
+            "--shadow-edge" => a.shadow_edge = Some(value("--shadow-edge")?.parse::<f32>().map_err(|_| "--shadow-edge needs a number from 0 to 3")?.clamp(0.0, 3.0)),
             "--scene" => a.scene = Some(value("--scene")?),
             "--frames" => a.frames = Some(value("--frames")?.parse().map_err(|_| "--frames needs a number")?),
             "--scale" => a.scale = Some(value("--scale")?.parse().map_err(|_| "--scale needs a number")?),
@@ -451,6 +458,10 @@ pub fn globals(assets: &Assets, scene: &Scene, cam: &Camera, lit: bool, outline:
         wind2: [wind.gust_len, wind.gust_speed, scene.pushers.len().min(MAX_PUSHERS) as f32, 0.0],
         pushers,
         blink,
+        // the renderer fills these in from the map it was given: see `Renderer::set_tiles`
+        tiles: [0.0; 4],
+        tiles2: [0.0; 4],
+        shadow: [scene.shadow_edge.clamp(0.0, 3.0).round(), 0.0, 0.0, 0.0],
     }
 }
 
@@ -551,6 +562,7 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
             play.ui(&mut ui, &UiInput { dt: 1.0 / 60.0, ..UiInput::default() });
             renderer.set_ui(&ui.quads);
         }
+        renderer.set_tiles(scene.tiles.as_ref())?;
         renderer.draw(&globals(assets, &scene, &cam, args.lit, true), &instances, &solid, &effects, None);
         let t_sent = Instant::now();
         renderer.wait();
@@ -1004,6 +1016,9 @@ impl Demo {
             _ => return,
         };
         let view = texture.texture.create_view(&Default::default());
+        if let Err(e) = self.renderer.set_tiles(self.scene.tiles.as_ref()) {
+            eprintln!("{e}");
+        }
         self.renderer.draw(&globals(assets, &self.scene, &cam, self.lit, self.outline), &self.instances, &self.solid, &self.effects, Some((&view, self.scale < 1.0)));
         self.renderer.queue.present(texture);
         self.frame += 1;
@@ -1242,7 +1257,7 @@ pub fn run_in(dir: &str, title: &str, help: &str, needs_sprites: &dyn Fn(&Args) 
     let args = parse_in(dir, std::env::args().skip(1), help)?;
     let mut sprite_dir = sprite_dir(&args);
     if let Some(to) = &args.pack {
-        let n = crate::files::write_pack(&[&args.assets.join("objects.json"), &args.assets.join("sheets"), sprite_dir.as_ref().unwrap_or(&args.assets.join("sprites")), std::path::Path::new("levels"), std::path::Path::new("music")], to)?;
+        let n = crate::files::write_pack(&[&args.assets.join("objects.json"), &args.assets.join("sheets"), &args.assets.join("tiles"), sprite_dir.as_ref().unwrap_or(&args.assets.join("sprites")), std::path::Path::new("levels"), std::path::Path::new("music")], to)?;
         println!("{n} files packed into {}", to.display());
         return Ok(());
     }

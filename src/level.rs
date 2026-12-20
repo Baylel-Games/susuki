@@ -8,17 +8,21 @@
 //!   "meadow": { "yard": [1200, 760], "yard_r": 160, "swing": 150, "swing_len": 1250, "half": 13 },
 //!   "ids": ["shrine@2", "grass"],
 //!   "objects": [[0, 1200, 676, 0, 0], [1, 31.5, 40.25, 2.1, 1]],
+//!   "tiles": { "sheet": "assets/tiles/ground.png", "tile": 16, "origin": [1104, 900], "rows": [[1, 1, 2], [0, 4099]] },
 //!   "marks": { "player": [[1210, 1560]] },
 //!   "walls": [{ "pos": [1172, 1040], "r": 5, "z": [0, 80] }] }
 //! ```
 //!
 //! An object is `[index into ids, x, y, turn in radians, paint]`, then if they are not the usual: sway (-1: as the
 //! object's kind gives it), px above the ground, scale, phase.
+//!
+//! `tiles` is the ground's tile layer (`tiles::TileLayer`): a sheet of tiles and rows of cells, 0 for an empty one.
 
 use crate::assets::Assets;
 use crate::collide::{Collider, Shape};
 use crate::effects::Effects;
 use crate::scene::{Light, Meadow, Motion, Object, Scene, Weather, Wind};
+use crate::tiles::TileLayer;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 
@@ -43,6 +47,9 @@ fn upright() -> [f32; 2] {
 }
 fn is_upright(rot: &[f32; 2]) -> bool {
     *rot == [1.0, 0.0]
+}
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 impl Wall {
@@ -82,6 +89,12 @@ pub struct Level {
     pub lights: Vec<Light>,
     #[serde(default)]
     pub weather: Weather,
+    /// The ground's tile layer: paths, floors and markings from a sheet of tiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiles: Option<TileLayer>,
+    /// `Scene::shadow_edge`: px either side of a ground shadow's edge that are dithered; 0 is a hard edge.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shadow_edge: f32,
     /// The ids of the objects used; `objects` name them by their place in this list.
     pub ids: Vec<String>,
     pub objects: Vec<Vec<f32>>,
@@ -124,6 +137,8 @@ impl Level {
             day_secs: scene.day_secs,
             lights: scene.lights.clone(),
             weather: scene.weather,
+            tiles: scene.tiles.as_ref().and_then(TileLayer::of),
+            shadow_edge: scene.shadow_edge,
             ids,
             objects,
             marks: BTreeMap::new(),
@@ -195,6 +210,8 @@ impl Level {
         (scene.day, scene.day_secs) = (self.day, self.day_secs);
         scene.lights = self.lights.clone();
         scene.weather = self.weather;
+        scene.tiles = self.tiles.as_ref().map(TileLayer::map).transpose()?;
+        scene.shadow_edge = self.shadow_edge;
         scene.update(0.0);
         Ok(scene)
     }
