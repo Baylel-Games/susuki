@@ -594,6 +594,56 @@ mod tests {
         }
     }
 
+    /// Needs a GPU: `cargo test --release -- --ignored shadow`. Something flies over a floor of painted lines.
+    /// Under its shadow a painted pixel is the paint, darkened by the shadow's share, and not one flat dark: the
+    /// marking stays readable. With `Scene::shadow_edge` the shadow is about as large, its edge is different, and
+    /// every pixel is still either lit ground or shadowed ground, never something between: a dither, not a blur.
+    #[test]
+    #[ignore]
+    fn a_shadow_keeps_the_marking_under_it() {
+        use crate::scene::{Camera, Motion, Object, Options, Scene};
+        let assets = crate::assets::load(Path::new("assets"), None).unwrap();
+        let mut renderer = crate::app::headless(&assets, (160, 160)).unwrap();
+        let mut map = TileMap::covering(TileSheet::load(Path::new("assets/tiles/ground.png"), 16).unwrap(), [160.0, 160.0]);
+        map.fill([0, 0], [9, 9], Tile::new(13));
+        let flyer = Object { def: assets.def("gunship").unwrap(), paint: 0, pos: [70.0, 60.0], turn: 0.5, alt: 84.0, phase: 0.0, motion: Motion::Still, sway: None, flash: 0.0, solid: None, scale: 1.0 };
+        let mut scene = Scene::new(Vec::new(), [160.0, 160.0], None, Default::default());
+        scene.tiles = Some(map);
+        let cam = Camera { center: [80.0, 80.0], angle: 0.0, view: [160.0, 160.0], squash: 1.0, shake: [0.0, 0.0] };
+        let mut draw = |scene: &Scene| {
+            let mut instances = Vec::new();
+            scene.emit(&assets, &cam, &Options { spacing: 1.0, top_first: true }, &mut instances);
+            renderer.set_tiles(scene.tiles.as_ref()).unwrap();
+            renderer.draw(&crate::app::globals(&assets, scene, &cam, false, false), &instances, &[], &[], None);
+            renderer.read_picture()
+        };
+        let ground = draw(&scene);
+        scene.objects.push(flyer);
+        let hard = draw(&scene);
+        scene.shadow_edge = 2.0;
+        let soft = draw(&scene);
+
+        let rgb = |p: &[u8], n: usize| [p[n * 4], p[n * 4 + 1], p[n * 4 + 2]];
+        let shaded = |c: [u8; 3]| c.map(|v| (v as f32 * (1.0 - 120.0 / 255.0) + 0.5) as u8);
+        let near = |a: [u8; 3], b: [u8; 3]| (0..3).all(|k| a[k].abs_diff(b[k]) <= 1);
+        let paint = [226, 220, 196];
+        let (mut in_hard, mut in_soft, mut paint_in_shadow, mut moved) = (0, 0, 0, 0);
+        for n in 0..160 * 160 {
+            let (g, h, s) = (rgb(&ground, n), rgb(&hard, n), rgb(&soft, n));
+            let (dark_h, dark_s) = (h != g && near(h, shaded(g)), s != g && near(s, shaded(g)));
+            in_hard += dark_h as usize;
+            in_soft += dark_s as usize;
+            paint_in_shadow += (dark_h && g == paint) as usize;
+            if h != s {
+                moved += 1;
+                assert!((h == g || dark_h) && (s == g || dark_s), "pixel {n} is {h:?} with a hard edge and {s:?} with a soft one, on ground {g:?}");
+            }
+        }
+        assert!(in_hard > 800, "the shadow has {in_hard} px");
+        assert!(paint_in_shadow > 60, "{paint_in_shadow} px of paint show through the shadow");
+        assert!(moved > 40 && in_soft.abs_diff(in_hard) < in_hard / 5, "{moved} px changed; the shadow has {in_hard} px with a hard edge and {in_soft} with a soft one");
+    }
+
     #[test]
     fn the_shadow_edge_flag_is_read() {
         let args = |list: &str| crate::app::parse(list.split_whitespace().map(str::to_string), "");
