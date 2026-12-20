@@ -582,6 +582,10 @@ pub fn load_packs(dirs: &[&Path], sprites: Option<&Path>) -> Result<Assets, Stri
     let mut px = Vec::new();
     let mut shared: Option<(Vec<RefView>, [u8; 3])> = None;
     for (n, dir) in dirs.iter().enumerate() {
+        // the same folder twice (a game's `--assets` naming a pack it loads anyway) would only clash with itself
+        if dirs[..n].contains(dir) {
+            return Err(format!("the assets folder {} is named twice: each pack is loaded once", dir.display()));
+        }
         let (manifest, more) = read_pack(dir, n, &mut px)?;
         if let Some((refs, _)) = &shared {
             if *refs != manifest.refs {
@@ -779,8 +783,20 @@ mod tests {
 
     #[test]
     fn the_same_id_in_two_packs_is_an_error_that_says_what_to_do() {
-        let e = load_packs(&[Path::new(OWN), Path::new(OWN)], None).err().unwrap();
+        // a copy of the game's objects.json in another folder: the ids clash before any sheet is looked for
+        let dir = std::env::temp_dir().join(format!("susuki-same-id-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sheets")).unwrap();
+        for file in std::fs::read_dir(Path::new(OWN).join("sheets")).unwrap() {
+            let file = file.unwrap();
+            std::fs::copy(file.path(), dir.join("sheets").join(file.file_name())).unwrap();
+        }
+        std::fs::copy(Path::new(OWN).join("objects.json"), dir.join("objects.json")).unwrap();
+        let e = load_packs(&[Path::new(OWN), &dir], None).err().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
         assert!(e.contains("object lantern-out is in both") && e.contains("--replace lantern-out"), "{e}");
+        // one folder named twice is said as that
+        let e = load_packs(&[Path::new(OWN), Path::new(OWN)], None).err().unwrap();
+        assert!(e.contains("named twice"), "{e}");
     }
 
     /// An object with no pictures: one paint with `lamps` blinking lamps.

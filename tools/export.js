@@ -151,7 +151,7 @@ function withSizes(C, O) {
 
 fs.mkdirSync(path.join(outDir, "sheets"), { recursive: true });
 fs.mkdirSync(path.join(outDir, "ref"), { recursive: true });
-const objects = [], from = {};
+const objects = [], from = {}, sizeOf = {};
 let sheetCount = 0;
 // the ids of the packs this one goes over, and where each is from
 const under = {}, underOf = {};
@@ -166,6 +166,7 @@ const C = loadPage(file);
 for (const O of C.OBJECTS.flatMap(o => withSizes(C, o))) {
   if (from[O.id]) throw new Error("object id " + O.id + " is in both " + from[O.id] + " and " + file + ": ids must be unique");
   from[O.id] = file;
+  sizeOf[O.id] = O.of || O.id;
   if (under[O.id] && !replaces(O)) throw new Error("object id " + O.id + " is in " + file + " and in the pack " + under[O.id] + ": ids must be unique. Give it a new id, or add --replace " + (O.of || O.id) + " if it is meant to be drawn instead of that one");
   C.set(O.w, O.h, O.count, O.view);
   const entry = { id: O.id, name: O.name, w: O.w, h: O.h, count: O.count, view: O.view, pos: O.pos, shadowSlice: O.shadowSlice,
@@ -239,6 +240,7 @@ for (const O of C.OBJECTS.flatMap(o => withSizes(C, o))) {
 
 for (const id of replace) {
   if (!from[id]) throw new Error("--replace " + id + ": no page given has an object with that id");
+  if (sizeOf[id] !== id) throw new Error("--replace " + id + ": that is one size of " + sizeOf[id] + ". A re-skin replaces every size of an object: use --replace " + sizeOf[id]);
   if (over.length && !under[id]) throw new Error("--replace " + id + ": no pack named with --over has an object with that id");
 }
 // a re-skin must bring every size the first object has, or a game asking for one of them would get the old look
