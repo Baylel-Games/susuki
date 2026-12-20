@@ -120,6 +120,10 @@ pub struct Ui {
     /// Screen px to one of this UI's px: 1 (or 0, which means the same) for a UI drawn into the picture. Shapes are
     /// cut and everything is put on this finer grid when it is more.
     pub px: f32,
+    /// Where the game's picture is in this UI, x, y, width and height in UI px, and how many UI px one picture px
+    /// is. `clear` makes them the whole UI and 1; they differ in a UI at the window's resolution (`clear_screen`).
+    pub picture: [f32; 4],
+    pub zoom: f32,
 }
 
 /// One turn, for `Ui::arc` and `Ui::pie`: angles there are in radians, 0 straight up, growing clockwise.
@@ -142,6 +146,18 @@ impl Ui {
         self.size = size;
         self.alpha = 1.0;
         self.px = 1.0;
+        (self.picture, self.zoom) = ([0.0, 0.0, size[0], size[1]], 1.0);
+    }
+
+    /// Empties it for a new frame of a UI drawn at the window's resolution (`Play::hud_scale`,
+    /// `Renderer::set_hud`). `window` is the window's size in screen px, `px` how many screen px one UI px is, and
+    /// `area` where in the window the picture is (x, y, width, height in screen px, as `Renderer::blit_area`), each
+    /// of its px `picture_scale` screen px. The UI is then `window / px` large and covers the whole window.
+    pub fn clear_screen(&mut self, window: [f32; 2], px: f32, area: [f32; 4], picture_scale: f32) {
+        let px = if px > 0.0 { px } else { 1.0 };
+        self.clear([window[0] / px, window[1] / px]);
+        self.px = px;
+        (self.picture, self.zoom) = (area.map(|v| v / px), picture_scale / px);
     }
 
     /// Screen px to a UI px.
@@ -155,12 +171,15 @@ impl Ui {
         if k == 1.0 { v.round() } else { (v * k).round() / k }
     }
 
-    /// Where in the picture a place in the world is, `z` px above the ground.
+    /// Where in the UI a place in the world is, `z` px above the ground.
     pub fn over(&self, at: [f32; 2], z: f32) -> [f32; 2] {
         let v = &self.view;
         let (s, c) = v.angle.sin_cos();
         let d = [at[0] - v.center[0], at[1] - v.center[1]];
-        [(d[0] * c - d[1] * s + self.size[0] * 0.5).round(), ((d[0] * s + d[1] * c) * v.squash - z * v.rise + self.size[1] * 0.5).round()]
+        let on = [d[0] * c - d[1] * s, (d[0] * s + d[1] * c) * v.squash - z * v.rise];
+        // a UI that was never cleared has the picture all over it
+        let (p, zoom) = if self.zoom > 0.0 { (self.picture, self.zoom) } else { ([0.0, 0.0, self.size[0], self.size[1]], 1.0) };
+        [self.snap(on[0] * zoom + (p[0] + p[2] * 0.5)), self.snap(on[1] * zoom + (p[1] + p[3] * 0.5))]
     }
 
     fn seen(&self, c: Colour) -> Colour {
@@ -173,43 +192,62 @@ impl Ui {
         }
     }
 
-    /// Fills every screen px whose middle `inside` says belongs to a shape, looking only at the box from x0, y0 to
-    /// x1, y1 and never past the UI's edge. A run of px in a row is one quad, and rows that are the same as the row
-    /// above grow that row's quads instead of adding their own.
-    fn fill(&mut self, [x0, y0, x1, y1]: [f32; 4], colour: Colour, inside: impl Fn(f32, f32) -> bool) {
+    /// Draws a shape a row of screen px at a time. For every row from y0 to y1 that is inside the UI, `runs` is given
+    /// the height of the row's middle (in UI px), the first column of screen px after the UI's right edge, and a
+    /// list to put the row's runs of px in: first column, and the column after the last. A run is one quad, and a
+    /// run that is the same as one in the row above makes that one's quad taller instead of adding its own.
+    fn rows(&mut self, y0: f32, y1: f32, colour: Colour, mut runs: impl FnMut(f32, i32, &mut Vec<(i32, i32)>)) {
         let (k, colour) = (self.grain(), self.seen(colour));
         if colour[3] == 0 {
             return;
         }
         // a UI that was never given a size has no edge
-        let edge = |n: usize| if self.size[n] > 0.0 { (self.size[n] * k).ceil() } else { 1e6 };
-        let (c0, c1) = ((x0 * k).floor().clamp(0.0, 1e6) as i32, (x1 * k).ceil().min(edge(0)) as i32);
-        let (r0, r1) = ((y0 * k).floor().clamp(0.0, 1e6) as i32, (y1 * k).ceil().min(edge(1)) as i32);
-        // the runs of the row above: first px, the px after the last, and their quad
+        let edge = |n: usize| if self.size[n] > 0.0 { (self.size[n] * k).ceil() as i32 } else { 1_000_000 };
+        let (right, r0, r1) = (edge(0), (y0 * k).floor().clamp(0.0, 1e6) as i32, ((y1 * k).ceil().min(1e6) as i32).min(edge(1)));
+        // the runs of the row above with their quads, and this row's
         let (mut above, mut here): (Vec<(i32, i32, usize)>, Vec<(i32, i32, usize)>) = (Vec::new(), Vec::new());
+        let mut row_runs = Vec::new();
         for row in r0..r1 {
-            let y = (row as f32 + 0.5) / k;
-            let mut start = None;
+            row_runs.clear();
+            runs((row as f32 + 0.5) / k, right, &mut row_runs);
+            for &(from, to) in &row_runs {
+                let (from, to) = (from.max(0), to.min(right));
+                if from >= to {
+                    continue;
+                }
+                if let Some(&(_, _, quad)) = above.iter().find(|a| (a.0, a.1) == (from, to)) {
+                    self.quads[quad].rect[3] = (row + 1) as f32 / k - self.quads[quad].rect[1];
+                    here.push((from, to, quad));
+                } else {
+                    here.push((from, to, self.quads.len()));
+                    self.quads.push(UiQuad { rect: [from as f32 / k, row as f32 / k, (to - from) as f32 / k, 1.0 / k], uv: [0.0; 4], colour });
+                }
+            }
+            std::mem::swap(&mut above, &mut here);
+            here.clear();
+        }
+    }
+
+    /// Fills every screen px whose middle `inside` says belongs to a shape, looking only at the box from x0, y0 to
+    /// x1, y1 and never past the UI's edge. Every px in the box is asked about: shapes that know their own rows
+    /// use `rows`.
+    fn fill(&mut self, [x0, y0, x1, y1]: [f32; 4], colour: Colour, inside: impl Fn(f32, f32) -> bool) {
+        let k = self.grain();
+        let (c0, c1) = ((x0 * k).floor().clamp(0.0, 1e6) as i32, (x1 * k).ceil().min(1e6) as i32);
+        self.rows(y0, y1, colour, |y, right, runs| {
+            let (mut start, c1) = (None, c1.min(right));
             for col in c0..=c1 {
                 let on = col < c1 && inside((col as f32 + 0.5) / k, y);
                 match (on, start) {
                     (true, None) => start = Some(col),
                     (false, Some(from)) => {
                         start = None;
-                        if let Some(&(_, _, quad)) = above.iter().find(|a| (a.0, a.1) == (from, col)) {
-                            self.quads[quad].rect[3] = (row + 1) as f32 / k - self.quads[quad].rect[1];
-                            here.push((from, col, quad));
-                        } else {
-                            here.push((from, col, self.quads.len()));
-                            self.quads.push(UiQuad { rect: [from as f32 / k, row as f32 / k, (col - from) as f32 / k, 1.0 / k], uv: [0.0; 4], colour });
-                        }
+                        runs.push((from, col));
                     }
                     _ => {}
                 }
             }
-            std::mem::swap(&mut above, &mut here);
-            here.clear();
-        }
+        });
     }
 
     /// The middle of a round shape, moved to the nearest corner or middle of a screen px: the shape is then the same
@@ -243,12 +281,55 @@ impl Ui {
         if r <= 0.0 || thick <= 0.0 || sweep <= 0.0 || sweep.is_nan() {
             return;
         }
+        let k = self.grain();
         let (cx, cy) = self.hub(cx, cy);
         let (outer, inner) = (r * r, if thick < r { (r - thick) * (r - thick) } else { -1.0 });
-        self.fill([cx - r, cy - r, cx + r, cy + r], colour, |x, y| {
-            let (dx, dy) = (x - cx, y - cy);
-            let d = dx * dx + dy * dy;
-            d <= outer && d > inner && (sweep >= TURN || (dx.atan2(-dy) - from).rem_euclid(TURN) <= sweep)
+        // the directions the part begins and ends at, on a screen whose y goes down
+        let ((ax, ay), (bx, by)) = ((from.sin(), -from.cos()), (to.sin(), -to.cos()));
+        let whole = sweep >= TURN;
+        self.rows(cy - r, cy + r, colour, |y, right, runs| {
+            let dy = y - cy;
+            // a px is in the circle of radius² `rr` when its middle is: the columns that are, on this row
+            let chord = |rr: f32| {
+                let off = |col: i32| {
+                    let dx = (col as f32 + 0.5) / k - cx;
+                    dx * dx + dy * dy
+                };
+                if rr < dy * dy {
+                    return (0, 0);
+                }
+                let half = (rr - dy * dy).sqrt();
+                let (mut a, mut b) = ((((cx - half) * k - 0.5).ceil() as i32).clamp(0, right), (((cx + half) * k - 0.5).floor() as i32 + 1).clamp(0, right));
+                // the root is rounded: the test every px would be given has the last word
+                while a < b && off(a) > rr { a += 1; }
+                while a > 0 && off(a - 1) <= rr { a -= 1; }
+                while b > a && off(b - 1) > rr { b -= 1; }
+                while b < right && off(b) <= rr { b += 1; }
+                (a, b)
+            };
+            let ((a, b), (ha, hb)) = (chord(outer), if inner >= 0.0 { chord(inner) } else { (0, 0) });
+            let parts = if ha < hb { [(a, ha), (hb, b)] } else { [(a, b), (0, 0)] };
+            for (a, b) in parts {
+                if whole {
+                    runs.push((a, b));
+                    continue;
+                }
+                // only part of the way round: every px of the ring is asked on which side of the two ends it is
+                let mut start = None;
+                for col in a.max(0)..=b {
+                    let dx = (col as f32 + 0.5) / k - cx;
+                    let (after, before) = (ax * dy - ay * dx, dx * by - dy * bx);
+                    let on = col < b && if sweep <= TURN * 0.5 { after >= 0.0 && before >= 0.0 } else { !(after < 0.0 && before < 0.0) };
+                    match (on, start) {
+                        (true, None) => start = Some(col),
+                        (false, Some(s)) => {
+                            start = None;
+                            runs.push((s, col));
+                        }
+                        _ => {}
+                    }
+                }
+            }
         });
     }
 
@@ -300,10 +381,10 @@ impl Ui {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
-        self.fill([x + lean.min(0.0), y + cut[1], x + w + lean.max(0.0), y + h - cut[3]], colour, |px, py| {
+        self.rows(y + cut[1], y + h - cut[3], colour, |py, _, runs| {
             // every row of px is pushed a whole number of px, so the steps of the two sides are the same
-            let push = (lean * (y + h - py) / h * k).floor() / k;
-            px > x + push + cut[0] && px < x + push + w - cut[2]
+            let push = (lean * (y + h - py) / h * k).floor();
+            runs.push((((x + cut[0]) * k).round() as i32 + push as i32, ((x + w - cut[2]) * k).round() as i32 + push as i32));
         });
     }
 
@@ -782,6 +863,30 @@ mod tests {
             let edge = ink.iter().find(|i| i.rect[1] <= q.rect[1] && i.rect[1] + i.rect[3] > q.rect[1]).unwrap();
             assert_eq!(q.rect[0], edge.rect[0] + 1.0);
         }
+    }
+
+    #[test]
+    fn a_ui_at_the_windows_resolution_knows_where_the_picture_is() {
+        // a 1920 x 1080 window, a 480 x 270 picture at 3 screen px to the px in the middle of it, 2 screen px to the UI px
+        let mut u = Ui::default();
+        u.clear_screen([1920.0, 1080.0], 2.0, [240.0, 135.0, 1440.0, 810.0], 3.0);
+        assert_eq!((u.size, u.px, u.zoom), ([960.0, 540.0], 2.0, 1.5));
+        u.view = View { center: [100.0, 100.0], angle: 0.0, squash: 0.5, rise: 1.0 };
+        // the camera's middle is the middle of the picture; 10 px east and 20 px up is 10 and 20 picture px from there
+        assert_eq!(u.over([100.0, 100.0], 0.0), [480.0, 270.0]);
+        assert_eq!(u.over([110.0, 100.0], 20.0), [495.0, 240.0]);
+        // text and rectangles land on whole screen px, which are half UI px here
+        u.rect(10.26, 10.0, 5.0, 5.0, WHITE);
+        assert_eq!(u.quads[0].rect, [10.5, 10.0, 5.0, 5.0]);
+        // in the picture's own px nothing has changed
+        let mut plain = Ui::default();
+        plain.clear([480.0, 270.0]);
+        plain.view = u.view;
+        assert_eq!(plain.over([110.0, 100.0], 20.0), [250.0, 115.0]);
+        let mut never = Ui::default();
+        never.size = [480.0, 270.0];
+        never.view = u.view;
+        assert_eq!(never.over([110.0, 100.0], 20.0), [250.0, 115.0]);
     }
 
     #[test]

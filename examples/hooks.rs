@@ -15,6 +15,8 @@ const HELP: &str = "\
 hooks [options]
 
   (no mode)         open a window: WASD or the arrows steer the driver
+  --ui sharp        draw the HUD at the window's resolution, about 400 UI px tall, instead of into the picture
+  --ui native       the same, one UI px to the screen px
 ";
 
 /// The driver's loop round the middle of the city takes this many seconds.
@@ -32,6 +34,11 @@ struct Hooks {
     near: Vec<[f32; 2]>,
     /// What the checks at the end look at: quads in the last UI, and the most a frame had.
     quads: (usize, usize),
+    /// `--ui sharp` or `--ui native`: the HUD is drawn at the window's resolution, about this many UI px tall
+    /// (0: one UI px is one screen px).
+    sharp: Option<f32>,
+    /// The size and grain of the last UI.
+    last_ui: ([f32; 2], f32),
 }
 
 const TOP: f32 = 240.0;
@@ -40,8 +47,14 @@ const SIGHT: f32 = 380.0;
 const MAP: f32 = 30.0;
 
 impl Hooks {
-    fn new(scene: &Scene) -> Hooks {
-        Hooks { pos: scene.focus, dir: [1.0, 0.0], speed: 0.0, clock: 0.0, world: scene.world, near: Vec::new(), quads: (0, 0) }
+    fn new(args: &Args, scene: &Scene) -> Result<Hooks, String> {
+        let sharp = match args.ui.as_deref() {
+            None => None,
+            Some("sharp") => Some(400.0),
+            Some("native") => Some(0.0),
+            Some(other) => return Err(format!("unknown --ui {other}: there are sharp and native")),
+        };
+        Ok(Hooks { pos: scene.focus, dir: [1.0, 0.0], speed: 0.0, clock: 0.0, world: scene.world, near: Vec::new(), quads: (0, 0), sharp, last_ui: ([0.0; 2], 0.0) })
     }
 
     /// Where the stand-in driver is at a time: a loop round the middle, faster on the long sides.
@@ -147,7 +160,12 @@ impl Play for Hooks {
             ok &= pass;
         };
         check(self.quads.0 > 100, format!("the HUD of dials and bars was drawn: {} quads in the last frame, {} at most", self.quads.0, self.quads.1));
-        check(self.quads.1 < 2000, format!("round shapes stay cheap: at most {} quads a frame", self.quads.1));
+        check(self.quads.1 < 4000, format!("round shapes stay cheap: at most {} quads a frame", self.quads.1));
+        let ([w, h], px) = self.last_ui;
+        match self.sharp {
+            Some(_) => check(px >= 1.0 && px.fract() == 0.0, format!("the HUD is drawn at the window's resolution: {w} x {h} UI px, each {px} screen px")),
+            None => check(px == 1.0, format!("the HUD is drawn into the picture: {w} x {h} px")),
+        }
         ok
     }
 
@@ -155,7 +173,17 @@ impl Play for Hooks {
         self.pos
     }
 
+    fn hud_scale(&self, window: [f32; 2], _picture_scale: f32) -> Option<f32> {
+        self.sharp.map(|tall| if tall > 0.0 { (window[1] / tall).floor().max(1.0) } else { 1.0 })
+    }
+
     fn ui(&mut self, ui: &mut Ui, _input: &UiInput) -> app::Ask {
+        self.last_ui = (ui.size, ui.px);
+        // something over a place in the world, which must stay there whatever the UI's px are
+        let at = ui.over(self.pos, 30.0);
+        let name = "DRIVER";
+        ui.label(at[0] - (ui::width(name, 1.0) * 0.5).floor(), at[1] - 9.0, 1.0, ui::GOLD, name);
+        ui.line([at[0], at[1]], ui.over(self.pos, 0.0), 1.0, ui::GOLD);
         self.hud(ui);
         self.quads = (ui.quads.len(), self.quads.1.max(ui.quads.len()));
         app::Ask::Nothing
@@ -168,7 +196,7 @@ impl Play for Hooks {
 
 fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
     let scene = Scene::city(assets, args.count.unwrap_or(2500), 7)?;
-    let play = Hooks::new(&scene);
+    let play = Hooks::new(args, &scene)?;
     Ok(Setup { play: Some(Box::new(play)), ..Setup::new(scene) })
 }
 

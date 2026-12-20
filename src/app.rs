@@ -308,6 +308,20 @@ pub trait Play {
     fn ui(&mut self, _ui: &mut Ui, _input: &UiInput) -> Ask {
         Ask::Nothing
     }
+    /// Draw the UI at the window's resolution, over the stretched picture, instead of into the picture: text and
+    /// shapes are then as sharp as the screen, however coarse the picture is. Asked every frame with the window's
+    /// size in screen px and the screen px one picture px is; `None` (the default) keeps the UI in the picture.
+    /// `Some(k)` makes one UI px `k` screen px, and then, in `ui`:
+    /// - `Ui::size` is the window's size divided by `k`, and the UI covers the whole window, also the bars beside a
+    ///   picture that does not fill it. `Ui::picture` says where the picture is and `Ui::over` still finds a place
+    ///   in the world;
+    /// - text at scale 1 is `k` screen px to the font px. Give a whole number, or letters come out uneven:
+    ///   `(window[1] / 360.0).floor().max(1.0)` keeps the UI about 360 px tall in any window;
+    /// - `UiInput::pointer` is in the same UI px, anywhere in the window.
+    /// `--bench --shot` shows such a UI as a window `--shot-scale` screen px to the picture px would.
+    fn hud_scale(&self, _window: [f32; 2], _picture_scale: f32) -> Option<f32> {
+        None
+    }
     /// The game has menus of its own: Escape and a gamepad's Start go to `ui` as `back` and do not quit or restart.
     fn has_menu(&self) -> bool {
         false
@@ -504,6 +518,8 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     let (mut flat, mut particles) = (Vec::new(), Vec::new());
     let mut passes = [0f32; PASSES];
     let mut pass_frames = 0;
+    // the game's UI is drawn at the window's resolution, this many screen px to the UI px
+    let mut hud = None;
 
     for n in 0..frames {
         let dt = play.as_ref().map_or(1.0, |play| play.pace()) / 60.0;
@@ -546,17 +562,32 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         let flat_seen = scene.emit_sprites(assets, &cam, &mut solid, &mut effects);
         let t1 = Instant::now();
         if let Some(play) = &mut play {
-            ui.clear(cam.view);
+            // a UI at the window's resolution is drawn as a window --shot-scale screen px to the px would show it
+            let zoom = args.shot_scale.max(1) as f32;
+            hud = play.hud_scale([cam.view[0] * zoom, cam.view[1] * zoom], zoom).filter(|k| *k > 0.0);
+            match hud {
+                Some(k) => ui.clear_screen([cam.view[0] * zoom, cam.view[1] * zoom], k, [0.0, 0.0, cam.view[0] * zoom, cam.view[1] * zoom], zoom),
+                None => ui.clear(cam.view),
+            }
             ui.view = View { center, angle, squash, rise: spacing };
             play.ui(&mut ui, &UiInput { dt: 1.0 / 60.0, ..UiInput::default() });
-            renderer.set_ui(&ui.quads);
+            match hud {
+                Some(_) => {
+                    renderer.set_ui(&[]);
+                    renderer.set_hud(&ui.quads, ui.size);
+                }
+                None => {
+                    renderer.set_hud(&[], ui.size);
+                    renderer.set_ui(&ui.quads);
+                }
+            }
         }
         renderer.draw(&globals(assets, &scene, &cam, args.lit, true), &instances, &solid, &effects, None);
         let t_sent = Instant::now();
         renderer.wait();
         let t2 = Instant::now();
         if let (Some(path), true) = (&args.shot, args.shot_frame == Some(n + 1)) {
-            save_shot(path, &renderer.read_picture(), w, h, args.shot_scale)?;
+            shot(path, &mut renderer, hud.is_some(), args.shot_scale)?;
             println!("saved {} (frame {})", path.display(), n + 1);
         }
         if let Some(film) = &mut film {
@@ -617,7 +648,7 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         println!("GPU passes: this adapter has no timestamp queries");
     }
     if let (Some(path), None) = (&args.shot, args.shot_frame) {
-        save_shot(path, &renderer.read_picture(), w, h, args.shot_scale)?;
+        shot(path, &mut renderer, hud.is_some(), args.shot_scale)?;
         println!("saved {}", path.display());
     }
     if let Some(play) = &play {
@@ -626,6 +657,17 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Saves the last frame drawn: the picture with every px `scale` x `scale`, or, for a game whose UI is drawn at
+/// the window's resolution, what a window `scale` screen px to the px would show.
+fn shot(path: &std::path::Path, renderer: &mut Renderer, hud: bool, scale: u32) -> Result<(), String> {
+    if hud {
+        let (rgba, w, h) = renderer.read_screen(scale);
+        return render::write_png(path, &rgba, w, h);
+    }
+    let (w, h) = renderer.size();
+    save_shot(path, &renderer.read_picture(), w, h, scale)
 }
 
 /// A video on its way to ffmpeg.
@@ -985,15 +1027,29 @@ impl Demo {
 
         // the game's UI, over the picture; the mouse is given in the picture's px
         if let Some(play) = &mut self.play {
-            ui_in.pointer = self.cursor.map(|c| [(c[0] - corner[0]) / self.scale, (c[1] - corner[1]) / self.scale]).filter(|p| p[0] >= 0.0 && p[1] >= 0.0 && p[0] < w as f32 && p[1] < h as f32);
-            self.ui.clear([w as f32, h as f32]);
+            let window = [self.config.width as f32, self.config.height as f32];
+            let hud = play.hud_scale(window, self.scale).filter(|k| *k > 0.0);
+            if let Some(k) = hud {
+                // a UI at the window's resolution: it covers the whole window, and the mouse is given in its px
+                ui_in.pointer = self.cursor.map(|c| [c[0] / k, c[1] / k]);
+                self.ui.clear_screen(window, k, [corner[0], corner[1], on_screen[0], on_screen[1]], self.scale);
+            } else {
+                ui_in.pointer = self.cursor.map(|c| [(c[0] - corner[0]) / self.scale, (c[1] - corner[1]) / self.scale]).filter(|p| p[0] >= 0.0 && p[1] >= 0.0 && p[0] < w as f32 && p[1] < h as f32);
+                self.ui.clear([w as f32, h as f32]);
+            }
             self.ui.view = View { center, angle: self.angle, squash, rise: spacing };
             match play.ui(&mut self.ui, &if self.script { UiInput { dt, ..UiInput::default() } } else { ui_in }) {
                 Ask::Restart => self.pressed[2] = true,
                 Ask::Quit => self.quit = true,
                 Ask::Nothing => {}
             }
-            self.renderer.set_ui(&self.ui.quads);
+            if hud.is_some() {
+                self.renderer.set_ui(&[]);
+                self.renderer.set_hud(&self.ui.quads, self.ui.size);
+            } else {
+                self.renderer.set_hud(&[], self.ui.size);
+                self.renderer.set_ui(&self.ui.quads);
+            }
         }
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
