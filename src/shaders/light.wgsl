@@ -354,8 +354,8 @@ fn light(pos: vec4<f32>, fx: bool, see_through: bool) -> vec4<f32> {
   } else if ((me.g & SHADOW) != 0u) {
     out = ground * (1.0 - 120.0 / 255.0);
   }
-  // see-through objects and sprites go over the solid picture here: see_through.wgsl
-  if (see_through) { out = st_over(p, out, me, acc); }
+  // the shadows and outlines of see-through objects and sprites go on the ground here: see_through.wgsl
+  if (see_through) { out = st_under(p, out, me); }
   // The time of day colours everything but the lamps. Near a light the pixel goes back toward what it was before
   // that, tinted by the light: by night a lantern stands in a pool of its own daylight, and whoever walks into it
   // is lit. The light falls on the ground under the pixel, which for an object is as far below it as it is high.
@@ -384,6 +384,8 @@ fn light(pos: vec4<f32>, fx: bool, see_through: bool) -> vec4<f32> {
       }
     }
   }
+  // and they themselves over the solid picture here, with the time of day already in both
+  if (see_through) { out = st_over(pos.xy, out, acc); }
   // Fog: drifts of it roll downwind over everything, thicker in places, in a few steps of thickness.
   if (g.weather.y > 0.0) {
     let t = g.wind.w;
