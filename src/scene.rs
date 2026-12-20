@@ -5,7 +5,7 @@
 
 use crate::assets::{Assets, ObjectDef, Sheet, Solid};
 use crate::effects::{Burst, Effects, Emitter};
-use crate::render::{flash_flags, Instance, SpriteInstance, DEPTH_RANGE, FLAG_SCALED, FLAG_SHADOW, SPRITE_ADDITIVE, SPRITE_BLOB, SPRITE_GLOW};
+use crate::render::{flash_flags, Extras, Instance, Slab, SpriteInstance, DEPTH_RANGE, FLAG_SCALED, FLAG_SHADOW, SPRITE_ADDITIVE, SPRITE_BLOB, SPRITE_GLOW};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
@@ -132,7 +132,7 @@ pub struct Object {
     pub turn: f32,
     /// Px above the ground.
     pub alt: f32,
-    /// Added to the scene time, so identical objects do not move in step.
+    /// Added to the object's animation clock, so identical objects do not move in step.
     pub phase: f32,
     pub motion: Motion,
     /// Bend in the wind, 0..1, instead of the amount its `ObjectDef` gives. `None` for nearly everything.
@@ -144,6 +144,83 @@ pub struct Object {
     /// Times its drawn size: 1 as painted. Anything else is drawn with every slice pixel that many screen px wide
     /// and the stack that many times as tall (slices are repeated to fill the gaps), and its solid part grows too.
     pub scale: f32,
+    /// How fast its animation runs against the scene's clock: 1 as drawn, 0.5 at half speed, 0 frozen, negative
+    /// backwards. Frames, moving parts, bob and blinking lamps all follow it (`anim_time`); wind does not. Changing
+    /// it in the middle of a run makes the animation jump: `set_speed` changes it without one.
+    pub speed: f32,
+    /// How solid it is: 1 as painted, 0.5 half see-through, 0 not drawn. A see-through object is still lit and
+    /// outlined, solid things in front hide it and solid things behind show through, evenly: it does not get denser
+    /// where its own slices overlap. Of two see-through things over one pixel only the nearer is seen. Needs
+    /// `Scene::emit_with`, which `app` uses; plain `emit` draws it solid.
+    pub opacity: f32,
+    /// Multiplies its colours, lamps too: [255, 255, 255] leaves them as painted. Needs `Scene::emit_with`.
+    pub tint: [u8; 3],
+    /// Tilt, in radians: `pitch` tips its top toward its front (the bottom edge of its slices), `roll` toward the
+    /// right of its slices. It is rolled first, about the line from its back to its front, and then pitched, so a
+    /// plane that climbs and banks banks about its own long axis. Both 0: upright, drawn as ever. A tilted object is
+    /// drawn as a solid body (every slice a slab one slice thick), so it can go right round; what dips under the
+    /// ground is cut off (`tilt_lift` gives the `alt` at which nothing does). It does not sway and is not seen
+    /// through where it covers a pusher. Needs `Scene::emit_with`.
+    pub pitch: f32,
+    pub roll: f32,
+    /// The point it tilts about, in slices above its base on the line through its pivot: 0 the middle of its base,
+    /// so that it falls over like a tree; half its height (`ObjectDef::top`) to tumble about its middle.
+    pub tilt_at: f32,
+}
+
+impl Default for Object {
+    /// The first object of the assets, standing still at the world's corner as it was drawn. For filling in what a
+    /// literal leaves out: `Object { def, pos, ..Object::default() }`.
+    fn default() -> Object {
+        Object { def: 0, paint: 0, pos: [0.0, 0.0], turn: 0.0, alt: 0.0, phase: 0.0, motion: Motion::Still, sway: None, flash: 0.0, solid: None, scale: 1.0, speed: 1.0, opacity: 1.0, tint: [255; 3], pitch: 0.0, roll: 0.0, tilt_at: 0.0 }
+    }
+}
+
+/// World px a slice is thick: the camera of the art looks down at 48.6 degrees (`app::SQUASH` is its sine) and shows
+/// a slice 1 px above the last, so a slice is 1 / cos 48.6 px of real height. That is what a stack measures along
+/// the ground once it lies on its side.
+pub const SLICE_THICK: f32 = 1.511_857_9;
+
+/// Where a point of an object goes when the object is tilted: `p` is x, y in px from the point it tilts about (x
+/// toward the right of its slices, y toward their bottom edge) and px above it. The same as `tilt_fwd` in slabs.wgsl.
+pub fn tilted_point(p: [f32; 3], pitch: f32, roll: f32) -> [f32; 3] {
+    let ((sp, cp), (sr, cr)) = (pitch.sin_cos(), roll.sin_cos());
+    let a = [p[0] * cr + p[2] * sr, p[1], -p[0] * sr + p[2] * cr];
+    [a[0], a[1] * cp + a[2] * sp, -a[1] * sp + a[2] * cp]
+}
+
+/// Px to add to `Object::alt` so that an object tilted like this rests on the ground instead of dipping into it:
+/// how far the lowest corner of the box round it would be under the ground (0 if none is). For the camera of the art;
+/// `tilt_at` and `scale` as in `Object`.
+pub fn tilt_lift(def: &ObjectDef, pitch: f32, roll: f32, tilt_at: f32, scale: f32) -> f32 {
+    let (hw, hh) = (def.w as f32 * 0.5 * scale, def.h as f32 * 0.5 * scale);
+    let mut lowest = f32::MAX;
+    for corner in 0..8 {
+        // from the first slice, which lies on the ground, to the last: an upright object needs no lift
+        let z = if corner & 4 == 0 { 0.0 } else { def.top as f32 - 1.0 };
+        let p = [if corner & 1 == 0 { -hw } else { hw }, if corner & 2 == 0 { -hh } else { hh }, (z - tilt_at) * SLICE_THICK * scale];
+        lowest = lowest.min(tilted_point(p, pitch, roll)[2] / SLICE_THICK + tilt_at * scale);
+    }
+    (-lowest).max(0.0)
+}
+
+impl Object {
+    /// Seconds into its animation when the scene's clock reads `time`.
+    pub fn anim_time(&self, time: f32) -> f32 {
+        anim_time(time, self.phase, self.speed)
+    }
+
+    /// Changes `speed` at scene time `time` and moves `phase` so that the animation carries on from where it is.
+    pub fn set_speed(&mut self, speed: f32, time: f32) {
+        self.phase = self.anim_time(time) - time * speed;
+        self.speed = speed;
+    }
+}
+
+/// An object's animation clock: the scene's, run at the object's `speed`, plus its `phase`. At speed 1 this is the
+/// plain sum it always was.
+pub fn anim_time(time: f32, phase: f32, speed: f32) -> f32 {
+    if speed == 1.0 { time + phase } else { time * speed + phase }
 }
 
 /// A flat sprite: a character (or anything else drawn as one upright picture) standing at a point on the ground.
@@ -166,7 +243,9 @@ pub struct Sprite {
     pub scale: f32,
     /// Turn of the picture itself on screen, in radians: for effect sprites such as a slash arc.
     pub spin: f32,
-    /// Multiplies the colour; the last byte is the opacity, which only effect sprites use.
+    /// Multiplies the colour; the last byte is the opacity. For an effect sprite that is how strongly it is blended.
+    /// A character with less than 255 is see-through as an object is (`Object::opacity`), if the frame is built with
+    /// `Scene::emit_sprites_with`, which `app` uses.
     pub tint: [u8; 4],
     pub motion: Motion,
 }
@@ -479,7 +558,7 @@ pub fn facing(dir: [f32; 2]) -> f32 {
 impl Scene {
     /// One object standing where the skill's viewer puts it, for comparing pictures.
     pub fn single(def: usize, pos: [f32; 2], turn: f32, time: f32) -> Scene {
-        let objects = vec![Object { def, paint: 0, pos, turn, alt: 0.0, phase: 0.0, motion: Motion::Still, sway: Some(0.0), flash: 0.0, solid: None, scale: 1.0 }];
+        let objects = vec![Object { def, paint: 0, pos, turn, alt: 0.0, phase: 0.0, motion: Motion::Still, sway: Some(0.0), flash: 0.0, solid: None, scale: 1.0, ..Object::default() }];
         Scene { time, ..Scene::new(objects, [0.0, 0.0], None, Effects::default()) }
     }
 
@@ -539,6 +618,7 @@ impl Scene {
                     flash: 0.0,
                     solid: None,
                     scale: 1.0,
+                    ..Object::default()
                 });
             }
         }
@@ -555,6 +635,7 @@ impl Scene {
             flash: 0.0,
             solid: None,
             scale: 1.0,
+            ..Object::default()
         });
         let mut scene = Scene { pusher_object, ..Scene::new(objects, world, None, Effects::new(&assets.sprites)) };
         scene.update(0.0);
@@ -591,6 +672,7 @@ impl Scene {
                             flash: 0.0,
                             solid: None,
                             scale: 1.0,
+                            ..Object::default()
                         });
                     }
                 }
@@ -610,6 +692,7 @@ impl Scene {
                             flash: 0.0,
                             solid: None,
                             scale: 1.0,
+                            ..Object::default()
                         });
                     }
                 }
@@ -626,6 +709,7 @@ impl Scene {
                         flash: 0.0,
                         solid: None,
                         scale: 1.0,
+                        ..Object::default()
                     });
                 }
                 for i in 0..2 {
@@ -641,6 +725,7 @@ impl Scene {
                         flash: 0.0,
                         solid: None,
                         scale: 1.0,
+                        ..Object::default()
                     });
                 }
             }
@@ -660,6 +745,7 @@ impl Scene {
                 flash: 0.0,
                 solid: None,
                 scale: 1.0,
+                ..Object::default()
             }
         };
         let ground = objects.len();
@@ -733,7 +819,21 @@ impl Scene {
     }
 
     /// Writes the slices of every object in view into `out`. Returns how many objects were in view.
+    /// Every object is drawn solid, untinted and upright: `emit_with` is the one that knows `Object::opacity`,
+    /// `tint`, `pitch` and `roll`.
     pub fn emit(&self, assets: &Assets, cam: &Camera, opts: &Options, out: &mut Vec<Instance>) -> usize {
+        self.emit_all(assets, cam, opts, out, None)
+    }
+
+    /// `emit`, with the slices of objects that are tinted, see-through or tilted written into `extras` instead, for
+    /// `Renderer::set_extras`. Without such objects it does what `emit` does.
+    pub fn emit_with(&self, assets: &Assets, cam: &Camera, opts: &Options, out: &mut Vec<Instance>, extras: &mut Extras) -> usize {
+        extras.slabs.clear();
+        extras.see_through.clear();
+        self.emit_all(assets, cam, opts, out, Some(extras))
+    }
+
+    fn emit_all(&self, assets: &Assets, cam: &Camera, opts: &Options, out: &mut Vec<Instance>, mut extras: Option<&mut Extras>) -> usize {
         out.clear();
         let (cc, cs) = (cam.angle.cos(), cam.angle.sin());
         let mut seen = 0;
@@ -766,14 +866,34 @@ impl Scene {
             let sy = (rel[0] * cs + rel[1] * cc) * cam.squash + cam.view[1] * 0.5 + cam.shake[1];
             // a swaying object can lean as far sideways as it is tall
             let sway = o.sway.unwrap_or(def.sway);
-            let r = (def.radius + 4.0 + if sway > 0.0 { def.top as f32 * opts.spacing } else { 0.0 }) * o.scale.max(1.0);
+            // and a tilted one can lie any way round: as far as it is tall, in world px, to every side
+            let tilted = extras.is_some() && (o.pitch != 0.0 || o.roll != 0.0);
+            let r = (def.radius + 4.0 + if tilted { def.top as f32 * SLICE_THICK } else if sway > 0.0 { def.top as f32 * opts.spacing } else { 0.0 }) * o.scale.max(1.0);
             let tall = def.top as f32 * opts.spacing * o.scale.max(1.0) + o.alt + 8.0;
             let low = 3.0 + o.alt * SHADOW_SLOPE;
             if sx + r + low < 0.0 || sx - r > cam.view[0] || sy + r + low < 0.0 || sy - r - tall > cam.view[1] {
                 continue;
             }
             seen += 1;
-            emit_object(def, o, self.time + o.phase, cam.angle, opts, out);
+            let Some(extras) = extras.as_deref_mut().filter(|_| tilted || o.opacity < 1.0 || o.tint != [255; 3]) else {
+                emit_object(def, o, o.anim_time(self.time), cam.angle, opts, out);
+                continue;
+            };
+            let opacity = (o.opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            if opacity == 0 {
+                continue;
+            }
+            let tint = [o.tint[0], o.tint[1], o.tint[2], opacity];
+            let Extras { slabs, see_through, scratch, .. } = extras;
+            let list = if opacity < 255 { see_through } else { slabs };
+            if tilted {
+                emit_tilted(def, o, o.anim_time(self.time), cam, opts, tint, list);
+            } else {
+                // upright: the very slices `emit` would write, with a tint
+                scratch.clear();
+                emit_object(def, o, o.anim_time(self.time), cam.angle, opts, scratch);
+                list.extend(scratch.iter().map(|&slice| Slab { slice, tint, tilt: [0.0; 4], more: [0.0; 4] }));
+            }
         }
         seen
     }
@@ -785,7 +905,8 @@ const SHADOW_SLOPE: f32 = 0.3;
 const SHADOW_SWAY: f32 = 0.25;
 
 fn frame(sheets: &[Sheet], t: f32, fps: f32) -> &Sheet {
-    &sheets[(t * fps + 1e-4).floor().max(0.0) as usize % sheets.len()]
+    // a clock that runs backwards (`Object::speed` below 0) goes through the frames backwards, round and round
+    &sheets[((t * fps + 1e-4).floor() as i64).rem_euclid(sheets.len() as i64) as usize]
 }
 
 fn round(v: f32) -> f32 {
@@ -800,6 +921,8 @@ struct Live<'a> {
     count: i32,
 }
 
+// Inlined into `emit`, as it was when that was its only caller: called, it costs a seventh more of the time to build the list.
+#[inline(always)]
 fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Options, out: &mut Vec<Instance>) {
     let paint = &def.paints[o.paint];
     let body = frame(&paint.frames, t, def.fps);
@@ -902,6 +1025,79 @@ fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Optio
             rect: [sl.x, sl.y, sl.w, sl.h],
             misc: [sl.ox, sl.oy, 0, flags | FLAG_SHADOW],
         });
+    }
+}
+
+/// The slabs of a tilted object and, for each, its shadow. One slab for every slice of the body and of the parts,
+/// whatever the scale and the camera's tilt: a slab is as thick as it needs to be, so nothing has to be repeated.
+fn emit_tilted(def: &ObjectDef, o: &Object, t: f32, cam: &Camera, opts: &Options, tint: [u8; 4], out: &mut Vec<Slab>) {
+    let paint = &def.paints[o.paint];
+    let body = frame(&paint.frames, t, def.fps);
+    let turn = (o.turn + cam.angle) as f64;
+    let scale = if o.scale > 0.0 { o.scale } else { 1.0 };
+    let (c, s) = (turn.cos() as f32 * scale, turn.sin() as f32 * scale);
+    let (hw, hh) = ((def.w / 2) as f32, (def.h / 2) as f32);
+    let raise = round(o.alt) + if def.bob.is_some() { round(def.curve(&def.bob, t)) } else { 0.0 };
+    // A px of height shows as `rise` px on screen, and a slice as `spacing` px, so that is how thick a slice is.
+    let rise = (1.0 - cam.squash * cam.squash).max(0.0).sqrt();
+    let thick = if rise > 1e-3 { opts.spacing / rise } else { SLICE_THICK } * scale;
+    let about = o.tilt_at * thick;
+    let light_scale = ((def.light_scale as f32 * scale).round() as i16).clamp(1, 3);
+    let flags = (paint.blink_base as i16 & 63) | (light_scale << 6) | flash_flags(o.flash);
+    // The height the lighting compares is one number for a whole slab, that of its middle: a tilted roof is then
+    // lit evenly, and the slabs of a leaning wall are told apart as the slices of an upright one are.
+    let level = o.pitch.cos() * o.roll.cos();
+    let height = |z: i32| (round(raise + (about + (z as f32 * thick - about) * level) * rise) + 1.0).clamp(1.0, 32767.0) as i16;
+    let shadow = round(3.0 * scale) + round(o.alt * SHADOW_SLOPE);
+    // Upright, an object's shadow is one slice of it, its footprint. Lying down every slice casts one. In between
+    // the slices that do spread out from the footprint, all of them from 30 degrees on, so the shadow grows out of
+    // the upright one as the object goes over and never jumps.
+    let lean = (1.0 - level * level).max(0.0).sqrt();
+    let casting = def.top as f32 * (lean * 2.0).min(1.0) + 0.5;
+    let casts = |z: i32| (z as f32 - def.shadow_slice.min(def.count.saturating_sub(1)) as f32).abs() <= casting;
+
+    let mut top = def.count as i32;
+    let mut live: [Option<Live>; 8] = Default::default();
+    for (n, p) in def.parts.iter().enumerate().take(8) {
+        let pt = def.curve(&p.turn, t);
+        let z = p.z + round(def.step(&p.lift, t)) as i32;
+        top = top.max(z + p.count as i32);
+        live[n] = Some(Live {
+            sheet: frame(&paint.parts[n], t, p.fps),
+            at: [p.at[0] + def.curve(&p.move_x, t) + 0.5 - hw, p.at[1] + def.curve(&p.move_y, t) + 0.5 - hh],
+            rot: [pt.cos(), pt.sin()],
+            z,
+            count: p.count as i32,
+        });
+    }
+    let mut slab = |sl: &crate::assets::Slice, z: i32, at: [f32; 2], rot: [f32; 2], bias: f32| {
+        if sl.w == 0 {
+            return;
+        }
+        let slice = Instance { anchor: o.pos, part: at, rot: [c, s, 0.0, 0.0], ltd: [shadow, t, bias, 0.0], rect: [sl.x, sl.y, sl.w, sl.h], misc: [sl.ox, sl.oy, height(z), flags] };
+        let (tilt, more) = ([o.pitch, o.roll, about, z as f32], [rot[0], rot[1], thick, raise]);
+        out.push(Slab { slice, tint, tilt, more });
+        if casts(z) {
+            out.push(Slab { slice: Instance { misc: [sl.ox, sl.oy, 0, flags | FLAG_SHADOW], ..slice }, tint, tilt, more });
+        }
+    };
+    let mut layer = |z: i32| {
+        if z < def.count as i32 {
+            slab(&body.slices[z as usize], z, [0.0, 0.0], [1.0, 0.0], 0.0);
+        }
+        for (n, q) in live.iter().enumerate() {
+            let Some(q) = q else { break };
+            let zi = z - q.z;
+            if zi >= 0 && zi < q.count {
+                // a part wins over the body where both fill the same place, as it does upright
+                slab(&q.sheet.slices[zi as usize], z, q.at, q.rot, (n + 1) as f32 / (2048.0 * DEPTH_RANGE));
+            }
+        }
+    };
+    if opts.top_first {
+        (0..top).rev().for_each(&mut layer);
+    } else {
+        (0..top).for_each(&mut layer);
     }
 }
 
@@ -1090,7 +1286,22 @@ impl Scene {
 
     /// Writes every flat sprite and particle in view: solid sprites and their blob shadows into `solid`, blended
     /// ones into `effects`. Returns how many sprites and how many particles were in view.
+    /// A solid sprite's opacity (the last byte of `Sprite::tint`) is not used: `emit_sprites_with` is the one that does.
     pub fn emit_sprites(&self, assets: &Assets, cam: &Camera, solid: &mut Vec<SpriteInstance>, effects: &mut Vec<SpriteInstance>) -> (usize, usize) {
+        self.emit_all_sprites(assets, cam, solid, effects, None)
+    }
+
+    /// `emit_sprites`, with the characters whose `Sprite::tint` has an opacity under 255 written into `extras`
+    /// instead, with their blob shadows, for `Renderer::set_extras`: they are then see-through as objects are
+    /// (`Object::opacity`). One with opacity 0 is not drawn.
+    pub fn emit_sprites_with(&self, assets: &Assets, cam: &Camera, solid: &mut Vec<SpriteInstance>, effects: &mut Vec<SpriteInstance>, extras: &mut Extras) -> (usize, usize) {
+        extras.sprites.clear();
+        self.emit_all_sprites(assets, cam, solid, effects, Some(extras))
+    }
+
+    fn emit_all_sprites(
+        &self, assets: &Assets, cam: &Camera, solid: &mut Vec<SpriteInstance>, effects: &mut Vec<SpriteInstance>, mut extras: Option<&mut Extras>,
+    ) -> (usize, usize) {
         solid.clear();
         effects.clear();
         let sheets = &assets.sprites.sheets;
@@ -1124,7 +1335,13 @@ impl Scene {
                 effects.push(cell);
                 continue;
             }
-            solid.push(SpriteInstance { tint: [s.tint[0], s.tint[1], s.tint[2], 255], ..cell });
+            // a see-through character and its shadow go where the see-through objects go
+            let (solid, opacity) = match extras.as_deref_mut().filter(|_| s.tint[3] < 255) {
+                Some(_) if s.tint[3] == 0 => continue,
+                Some(extras) => (&mut extras.sprites, s.tint[3]),
+                None => (&mut *solid, 255),
+            };
+            solid.push(SpriteInstance { tint: [s.tint[0], s.tint[1], s.tint[2], opacity], ..cell });
             if sheet.shadow > 0.0 {
                 // the blob shrinks a little and slides away as the sprite leaves the ground, like an object's shadow
                 let rx = (sheet.shadow * s.scale * (1.0 - alt / 200.0).max(0.5)).max(1.0);
@@ -1134,7 +1351,7 @@ impl Scene {
                     lss: [4.0 + round(alt * SHADOW_SLOPE), 1.0, 0.0, 0.0],
                     rect: [0; 4],
                     misc: [round(rx) as i16, round(rx * cam.squash * 0.8).max(1.0) as i16, 0, SPRITE_BLOB],
-                    tint: [0, 0, 0, 255],
+                    tint: [0, 0, 0, opacity],
                     extra: [0; 4],
                 });
             }
@@ -1159,5 +1376,207 @@ impl Scene {
             });
         }
         seen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sheets(n: usize) -> Vec<Sheet> {
+        (0..n).map(|i| Sheet { slices: vec![crate::assets::Slice { x: i as u16, y: 0, w: 1, h: 1, ox: 0, oy: 0 }] }).collect()
+    }
+
+    #[test]
+    fn speed_one_is_the_old_clock() {
+        // the very same sum, bit for bit: pictures of objects that do not use `speed` must not change
+        for (time, phase) in [(0.0f32, 0.0f32), (1.0 / 3.0, 0.17), (1234.567, 7.9), (0.1, -3.3)] {
+            assert_eq!(anim_time(time, phase, 1.0).to_bits(), (time + phase).to_bits());
+        }
+    }
+
+    #[test]
+    fn speed_scales_freezes_and_reverses_the_clock() {
+        assert_eq!(anim_time(10.0, 2.0, 0.5), 7.0);
+        assert_eq!(anim_time(10.0, 2.0, 0.0), 2.0);
+        assert_eq!(anim_time(99.0, 2.0, 0.0), 2.0);
+        assert_eq!(anim_time(10.0, 2.0, -1.0), -8.0);
+        let o = Object { phase: 1.5, speed: 2.0, ..Object::default() };
+        assert_eq!(o.anim_time(4.0), 9.5);
+    }
+
+    #[test]
+    fn set_speed_does_not_jump() {
+        let mut o = Object { phase: 0.4, ..Object::default() };
+        let before = o.anim_time(12.0);
+        o.set_speed(0.0, 12.0);
+        assert!((o.anim_time(12.0) - before).abs() < 1e-4);
+        assert!((o.anim_time(50.0) - before).abs() < 1e-4, "frozen: later is the same moment");
+        o.set_speed(-2.0, 50.0);
+        assert!((o.anim_time(50.0) - before).abs() < 1e-3);
+        assert!((o.anim_time(51.0) - (before - 2.0)).abs() < 1e-3, "and from there backwards at twice the speed");
+    }
+
+    fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-4)
+    }
+
+    #[test]
+    fn roll_tips_the_top_to_the_right_and_pitch_to_the_front() {
+        let quarter = PI / 2.0;
+        let top = [0.0, 0.0, 10.0];
+        assert!(close(tilted_point(top, 0.0, 0.0), top));
+        assert!(close(tilted_point(top, 0.0, quarter), [10.0, 0.0, 0.0]), "rolled a quarter, the top lies to the right");
+        assert!(close(tilted_point(top, quarter, 0.0), [0.0, 10.0, 0.0]), "pitched a quarter, the top lies to the front");
+        assert!(close(tilted_point(top, 0.0, PI), [0.0, 0.0, -10.0]), "half a roll: upside down");
+        // the right side goes down in a roll and stays where it is in a pitch
+        assert!(close(tilted_point([4.0, 0.0, 0.0], 0.0, quarter), [0.0, 0.0, -4.0]));
+        assert!(close(tilted_point([4.0, 0.0, 0.0], quarter, 0.0), [4.0, 0.0, 0.0]));
+        // rolled first, then pitched: a plane nose-up by a quarter that banks turns about its own long axis, which
+        // now points up, so its right wing swings round on the ground and does not dip
+        let wing = tilted_point([5.0, 0.0, 0.0], quarter, 0.3);
+        assert!((wing[0] - 5.0 * 0.3f32.cos()).abs() < 1e-4 && (wing[1] + 5.0 * 0.3f32.sin()).abs() < 1e-4 && wing[2].abs() < 1e-4, "{wing:?}");
+        // a tilt moves nothing nearer to or further from the point it is about
+        let p = tilted_point([3.0, -2.0, 7.0], 0.7, -1.9);
+        assert!((p.iter().map(|v| v * v).sum::<f32>() - 62.0).abs() < 1e-3);
+    }
+
+    fn box_def(w: u32, h: u32, top: u32) -> ObjectDef {
+        ObjectDef {
+            id: String::new(), of: String::new(), size: 1.0, w, h, count: top, view: 1, pos: [0.0; 2], shadow_slice: 0, light_scale: 1, loop_secs: 1.0, fps: 1.0, rate: 1.0,
+            bob: None, sway: 0.0, solid: None, parts: Vec::new(), paints: Vec::new(), radius: 1.0, top,
+        }
+    }
+
+    #[test]
+    fn tilt_lift_rests_a_tilted_object_on_the_ground() {
+        let def = box_def(20, 10, 31);
+        assert_eq!(tilt_lift(&def, 0.0, 0.0, 0.0, 1.0), 0.0, "upright it stands on the ground already");
+        // on its side it lies on half its width, on its face on half its depth: world px, shown as that over the slice's thickness
+        assert!((tilt_lift(&def, 0.0, PI / 2.0, 0.0, 1.0) - 10.0 / SLICE_THICK).abs() < 1e-3);
+        assert!((tilt_lift(&def, PI / 2.0, 0.0, 0.0, 1.0) - 5.0 / SLICE_THICK).abs() < 1e-3);
+        // upside down it stands on its top slice, 30 slices above the base
+        assert!((tilt_lift(&def, 0.0, PI, 0.0, 1.0) - 30.0).abs() < 1e-3);
+        // about its middle the same turn needs half of that, and a scaled object twice as much
+        assert!((tilt_lift(&def, 0.0, PI, 15.0, 1.0) - 0.0).abs() < 1e-3);
+        assert!((tilt_lift(&def, 0.0, PI / 2.0, 0.0, 2.0) - 20.0 / SLICE_THICK).abs() < 1e-3);
+    }
+
+    fn assets() -> Assets {
+        crate::assets::load(std::path::Path::new("assets"), None).expect("the repository's assets")
+    }
+
+    fn camera() -> (Camera, Options) {
+        (Camera { center: [100.0, 100.0], angle: 0.3, view: [400.0, 300.0], squash: 0.75, shake: [0.0, 0.0] }, Options { spacing: 1.0, top_first: true })
+    }
+
+    #[test]
+    fn plain_objects_are_emitted_as_ever_and_leave_the_extras_empty() {
+        let assets = assets();
+        let (cam, opts) = camera();
+        let objects = ["lantern", "pine", "gunship", "car"].iter().enumerate().map(|(n, id)| Object { def: assets.def(id).unwrap(), pos: [60.0 + n as f32 * 30.0, 100.0], turn: n as f32, phase: 0.3, ..Object::default() }).collect();
+        let scene = Scene { time: 1.7, ..Scene::new(objects, [200.0, 200.0], None, Effects::default()) };
+        let (mut plain, mut with, mut extras) = (Vec::new(), Vec::new(), Extras::default());
+        assert_eq!(scene.emit(&assets, &cam, &opts, &mut plain), 4);
+        assert_eq!(scene.emit_with(&assets, &cam, &opts, &mut with, &mut extras), 4);
+        assert!(!plain.is_empty() && extras.is_empty());
+        assert_eq!(bytemuck::cast_slice::<Instance, u8>(&plain), bytemuck::cast_slice::<Instance, u8>(&with));
+    }
+
+    #[test]
+    fn see_through_tinted_and_tilted_objects_go_to_the_extras() {
+        let assets = assets();
+        let (cam, opts) = camera();
+        let def = assets.def("lantern").unwrap();
+        let at = |x: f32| Object { def, pos: [x, 100.0], ..Object::default() };
+        let one = |o: Object| {
+            let scene = Scene::new(vec![o], [200.0, 200.0], None, Effects::default());
+            let (mut out, mut extras) = (Vec::new(), Extras::default());
+            scene.emit_with(&assets, &cam, &opts, &mut out, &mut extras);
+            (out, extras)
+        };
+        let (plain, _) = one(at(50.0));
+        // upright: the same slices as a plain object's, each with the tint and the opacity
+        let (out, extras) = one(Object { opacity: 0.5, tint: [10, 20, 30], ..at(50.0) });
+        assert!(out.is_empty() && extras.slabs.is_empty());
+        assert_eq!(extras.see_through.len(), plain.len());
+        for (slab, slice) in extras.see_through.iter().zip(&plain) {
+            assert_eq!(bytemuck::bytes_of(&slab.slice), bytemuck::bytes_of(slice));
+            assert_eq!((slab.tint, slab.tilt), ([10, 20, 30, 128], [0.0; 4]));
+        }
+        // tinted and solid: with the solid slabs
+        let (out, extras) = one(Object { tint: [255, 0, 0], ..at(50.0) });
+        assert!(out.is_empty() && extras.see_through.is_empty());
+        assert_eq!(extras.slabs.len(), plain.len());
+        assert_eq!(extras.slabs[0].tint, [255, 0, 0, 255]);
+        // not there at all
+        let (out, extras) = one(Object { opacity: 0.0, ..at(50.0) });
+        assert!(out.is_empty() && extras.is_empty());
+        // plain `emit` knows none of this and draws the object solid
+        let scene = Scene::new(vec![Object { opacity: 0.5, roll: 1.0, ..at(50.0) }], [200.0, 200.0], None, Effects::default());
+        let mut out = Vec::new();
+        scene.emit(&assets, &cam, &opts, &mut out);
+        assert_eq!(bytemuck::cast_slice::<Instance, u8>(&out), bytemuck::cast_slice::<Instance, u8>(&plain));
+
+        // tilted: one slab for every slice that has pixels, and shadows that grow from one slice's to every slice's
+        let slices = plain.len() - 1;
+        let shadows = |e: &Extras| e.slabs.iter().filter(|s| s.slice.misc[3] & FLAG_SHADOW != 0).count();
+        let (out, barely) = one(Object { roll: 0.001, ..at(50.0) });
+        assert!(out.is_empty() && barely.see_through.is_empty());
+        assert_eq!((barely.slabs.len() - shadows(&barely), shadows(&barely)), (slices, 1));
+        let (_, some) = one(Object { roll: 0.2, ..at(50.0) });
+        assert!(shadows(&some) > 1 && shadows(&some) < slices, "{} of {slices}", shadows(&some));
+        let (_, flat) = one(Object { pitch: PI / 2.0, tilt_at: 3.0, alt: 5.0, ..at(50.0) });
+        assert_eq!((flat.slabs.len() - shadows(&flat), shadows(&flat)), (slices, slices));
+        let slab = flat.slabs.iter().find(|s| s.slice.misc[3] & FLAG_SHADOW == 0 && s.tilt[3] == 4.0).unwrap();
+        assert_eq!(slab.tilt[0], PI / 2.0);
+        assert!((slab.more[2] - SLICE_THICK).abs() < 1e-4 && (slab.tilt[2] - 3.0 * SLICE_THICK).abs() < 1e-4, "a slice's thickness and the height it tilts about, in world px");
+        assert_eq!(slab.more[3], 5.0, "raised by its altitude");
+        // lying flat, every slab's middle is as high as the point it tilts about: 3 slices and the 5 px, and 1
+        assert!(flat.slabs.iter().filter(|s| s.slice.misc[3] & FLAG_SHADOW == 0).all(|s| s.slice.misc[2] == 9));
+        // a tilted see-through object: all of it with the see-through things
+        let (_, ghost) = one(Object { roll: 1.0, opacity: 0.3, ..at(50.0) });
+        assert!(ghost.slabs.is_empty() && ghost.see_through.len() > slices);
+    }
+
+    #[test]
+    fn see_through_characters_go_to_the_extras_with_their_shadows() {
+        let assets = assets();
+        let (cam, _) = camera();
+        let Some(sheet) = assets.sprites.sheets.iter().position(|s| !s.is_effect() && s.shadow > 0.0) else { return };
+        let mut scene = Scene::new(Vec::new(), [200.0, 200.0], None, Effects::default());
+        for a in [255, 128, 0] {
+            scene.sprites.push(Sprite { tint: [200, 100, 50, a], ..Sprite::new(sheet, 0, [100.0, 100.0], 0.0) });
+        }
+        let (mut solid, mut effects, mut extras) = (Vec::new(), Vec::new(), Extras::default());
+        scene.emit_sprites_with(&assets, &cam, &mut solid, &mut effects, &mut extras);
+        // the sprite and its blob shadow each: solid, half there, and nothing for the one that is not there
+        assert_eq!((solid.len(), extras.sprites.len(), effects.len()), (2, 2, 0));
+        assert_eq!((solid[0].tint, solid[1].tint), ([200, 100, 50, 255], [0, 0, 0, 255]));
+        assert_eq!((extras.sprites[0].tint, extras.sprites[1].tint), ([200, 100, 50, 128], [0, 0, 0, 128]));
+        // without extras every character is solid, as before
+        scene.emit_sprites(&assets, &cam, &mut solid, &mut effects);
+        assert_eq!(solid.len(), 6);
+        assert!(solid.iter().all(|s| s.tint[3] == 255));
+    }
+
+    #[test]
+    fn frames_run_forwards_and_backwards() {
+        let s = sheets(4);
+        let at = |t: f32| frame(&s, t, 10.0).slices[0].x;
+        assert_eq!([at(0.0), at(0.1), at(0.25), at(0.3), at(0.4)], [0, 1, 2, 3, 0]);
+        // a negative clock: the frame before the first is the last, and so on round
+        assert_eq!([at(-0.05), at(-0.15), at(-0.35), at(-0.45)], [3, 2, 0, 3]);
+    }
+
+    #[test]
+    fn moving_parts_and_bob_follow_the_clock_backwards() {
+        // curves loop, so a clock at -t reads the curve where one at loop - t does
+        let def = ObjectDef {
+            id: String::new(), of: String::new(), size: 1.0, w: 1, h: 1, count: 1, view: 1, pos: [0.0; 2], shadow_slice: 0, light_scale: 1, loop_secs: 2.0, fps: 1.0, rate: 2.0,
+            bob: Some(vec![0.0, 1.0, 2.0, 3.0, 0.0]), sway: 0.0, solid: None, parts: Vec::new(), paints: Vec::new(), radius: 1.0, top: 1,
+        };
+        assert!((def.curve(&def.bob, -0.5) - def.curve(&def.bob, 1.5)).abs() < 1e-5);
+        assert!((def.curve(&def.bob, anim_time(3.0, 0.0, -0.5)) - def.curve(&def.bob, 0.5)).abs() < 1e-5);
     }
 }

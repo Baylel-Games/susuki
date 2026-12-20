@@ -5,7 +5,7 @@
 use crate::assets::{self, Assets};
 use crate::files;
 use crate::pad::Pads;
-use crate::render::{self, Globals, Instance, Renderer, SpriteInstance, Stage, Views, MAX_LIGHTS, MAX_PUSHERS, PASSES};
+use crate::render::{self, Extras, Globals, Instance, Renderer, SpriteInstance, Stage, Views, MAX_LIGHTS, MAX_PUSHERS, PASSES};
 use crate::sound::Sound;
 use crate::scene::{Camera, Options, Pattern, Scene};
 use crate::sprites;
@@ -611,6 +611,7 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     let mut film = args.video.as_ref().map(|path| Film::new(path, (w, h), args.shot_scale.max(1))).transpose()?;
     let mut instances: Vec<Instance> = Vec::new();
     let (mut solid, mut effects): (Vec<SpriteInstance>, Vec<SpriteInstance>) = (Vec::new(), Vec::new());
+    let mut extras = Extras::default();
     let (mut build, mut send, mut total, mut seen, mut drawn) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut flat, mut particles) = (Vec::new(), Vec::new());
     let mut passes = [0f32; PASSES];
@@ -659,8 +660,8 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         };
         let cam = Camera { center, angle, view: [w as f32, h as f32], squash, shake: if args.shake { scene.shake.offset } else { [0.0, 0.0] } };
         let t0 = Instant::now();
-        let in_view = scene.emit(assets, &cam, &opts, &mut instances);
-        let flat_seen = scene.emit_sprites(assets, &cam, &mut solid, &mut effects);
+        let in_view = scene.emit_with(assets, &cam, &opts, &mut instances, &mut extras);
+        let flat_seen = scene.emit_sprites_with(assets, &cam, &mut solid, &mut effects, &mut extras);
         let t1 = Instant::now();
         if let Some(play) = &mut play {
             // a UI at the window's resolution is drawn as a window --shot-scale screen px to the px would show it
@@ -683,6 +684,7 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
                 }
             }
         }
+        renderer.set_extras(&extras);
         renderer.set_tiles(scene.tiles.as_ref())?;
         let mut told = globals(assets, &scene, &cam, args.lit, true);
         if let Some(play) = &mut play {
@@ -710,7 +712,7 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         send.push((t_sent - t1).as_secs_f32() * 1e3);
         total.push((t2 - t0).as_secs_f32() * 1e3);
         seen.push(in_view as f32);
-        drawn.push(instances.len() as f32);
+        drawn.push((instances.len() + extras.slices()) as f32);
         flat.push(flat_seen.0 as f32);
         particles.push(flat_seen.1 as f32);
         if let Some(p) = renderer.pass_times() {
@@ -918,6 +920,7 @@ struct Demo {
     /// The game asked to close the window.
     quit: bool,
     instances: Vec<Instance>,
+    extras: Extras,
     solid: Vec<SpriteInstance>,
     effects: Vec<SpriteInstance>,
     keys: HashSet<KeyCode>,
@@ -1023,6 +1026,7 @@ impl App<'_> {
             mouse_down: false,
             quit: false,
             instances: Vec::new(),
+            extras: Extras::default(),
             solid: Vec::new(),
             effects: Vec::new(),
             keys: HashSet::new(),
@@ -1148,8 +1152,8 @@ impl Demo {
         let center = if self.play.is_some() { whole(self.center) } else { self.center };
         let cam = Camera { center, angle: self.angle, view: [w as f32, h as f32], squash, shake: self.scene.shake.offset };
         let t0 = Instant::now();
-        let seen = self.scene.emit(assets, &cam, &Options { spacing, top_first }, &mut self.instances);
-        self.scene.emit_sprites(assets, &cam, &mut self.solid, &mut self.effects);
+        let seen = self.scene.emit_with(assets, &cam, &Options { spacing, top_first }, &mut self.instances, &mut self.extras);
+        self.scene.emit_sprites_with(assets, &cam, &mut self.solid, &mut self.effects, &mut self.extras);
         let build = t0.elapsed().as_secs_f32() * 1e3;
 
         // the game's UI, over the picture; the mouse is given in the picture's px
@@ -1187,6 +1191,7 @@ impl Demo {
             _ => return,
         };
         let view = texture.texture.create_view(&Default::default());
+        self.renderer.set_extras(&self.extras);
         if let Err(e) = self.renderer.set_tiles(self.scene.tiles.as_ref()) {
             eprintln!("{e}");
         }

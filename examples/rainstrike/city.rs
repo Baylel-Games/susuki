@@ -62,6 +62,7 @@ fn put(s: &mut Scene, a: &Assets, id: &str, pos: V, turn: f32) -> usize {
         solid: None,
         flash: 0.,
         scale: 1.,
+        ..Object::default()
     });
     index
 }

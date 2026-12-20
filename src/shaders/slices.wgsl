@@ -105,8 +105,9 @@ fn lean(at: vec2<f32>) -> vec4<f32> {
   return vec4<f32>(l, min(press, 1.0), tread);
 }
 
-@vertex
-fn vs(@builtin(vertex_index) vi: u32, in: Instance) -> Varying {
+// Where a slice of an upright object goes on screen. (slabs.wgsl draws the tinted, see-through and tilted objects and
+// calls this and `slice_texel` and `paint` below for those that stand upright, so they look the same.)
+fn stand(vi: u32, in: Instance) -> Varying {
   let squash = g.view.z;
   let rel = in.anchor - g.cam.xy;
   let turned = vec2<f32>(rel.x * g.cam.z - rel.y * g.cam.w, rel.x * g.cam.w + rel.y * g.cam.z);
@@ -179,13 +180,16 @@ fn vs(@builtin(vertex_index) vi: u32, in: Instance) -> Varying {
   return out;
 }
 
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, in: Instance) -> Varying { return stand(vi, in); }
+
 struct Targets {
   @location(0) colour: vec4<f32>,
   @location(1) info: vec4<u32>,
 }
 
-@fragment
-fn fs(in: Varying) -> Targets {
+// The slice pixel under this screen pixel; the pixel is left out where the slice has none.
+fn slice_texel(in: Varying) -> vec4<f32> {
   let e = in.pos.xy - in.centre.xy;
   let ey = e.y / g.view.z;
   let s = vec2<f32>(e.x * in.centre.z + ey * in.centre.w, -e.x * in.centre.w + ey * in.centre.z);
@@ -211,7 +215,12 @@ fn fs(in: Varying) -> Targets {
       if (!keep) { discard; }
     }
   }
+  return texel;
+}
 
+// What a slice pixel writes: its colour (a lamp that is off shows its off colour) and what the light pass needs.
+fn paint(in: Varying, texel: vec4<f32>) -> Targets {
+  let code = u32(texel.a * 255.0 + 0.5);
   var out: Targets;
   let flags = u32(in.misc.w);
   if ((flags & 256u) != 0u) {
@@ -237,3 +246,6 @@ fn fs(in: Varying) -> Targets {
   out.info = vec4<u32>(u32(in.misc.z), OBJECT | (lamp * LAMP) | ((flags >> 6u) & 3u) | (flash << 8u), 0u, 0u);
   return out;
 }
+
+@fragment
+fn fs(in: Varying) -> Targets { return paint(in, slice_texel(in)); }
