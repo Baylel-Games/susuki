@@ -120,6 +120,13 @@ pub struct Globals {
     pub water: [f32; 4],
     /// Rain 0..1, fog 0..1, the dither pattern's size (0: noise), steps of brightness in a light.
     pub weather: [f32; 4],
+    /// The ground's tile layer, which `Renderer::draw` fills in from the map given to `Renderer::set_tiles`: the
+    /// map's corner x, y in the world, px along a tile (0: no tiles), tiles in a row of the sheet.
+    pub tiles: [f32; 4],
+    /// The same: cells across and down the map, tiles on the sheet, unused.
+    pub tiles2: [f32; 4],
+    /// Shadows on the ground: px either side of a shadow's edge that are dithered (0: a hard edge), unused.
+    pub shadow: [f32; 4],
 }
 
 /// When in a frame a game's own pass is asked for (`Renderer::draw_with`).
@@ -225,6 +232,8 @@ pub struct Renderer {
     fx_drawn: bool,
     /// The UI: its pipeline, the font, the quads and how many there is room for and how many to draw.
     ui: (wgpu::RenderPipeline, wgpu::BindGroup, wgpu::Buffer, usize, usize),
+    /// The ground's tile layer: bind group 1 of the light pass.
+    tiles: crate::tiles::TileGpu,
     /// Timestamp queries around the passes, when the adapter has them.
     timing: Option<(wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer)>,
     pub max_size: u32,
@@ -473,9 +482,25 @@ impl Renderer {
         );
         let lamps = full_screen(&device, "lamps", &lamps_layout, &light_module, "fs_lamps", LAMPS);
         let spread = full_screen(&device, "spread", &spread_layout, &light_module, "fs_spread", LAMPS);
-        let light = full_screen(&device, "light", &light_layout, &light_module, "fs_light", COLOUR);
+        // the light pass has a second bind group, for the ground's tile layer
+        let tiles = crate::tiles::TileGpu::new(&device, &queue);
+        let lit = |label: &str, entry: &str| {
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(&light_layout), Some(&tiles.layout)], immediate_size: 0 });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState { module: &light_module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module: &light_module, entry_point: Some(entry), compilation_options: Default::default(), targets: &[target(COLOUR)] }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let light = lit("light", "fs_light");
         let lamps_fx = full_screen(&device, "lamps fx", &lamps_layout, &light_module, "fs_lamps_fx", LAMPS);
-        let light_fx = full_screen(&device, "light fx", &light_layout, &light_module, "fs_light_fx", COLOUR);
+        let light_fx = lit("light fx", "fs_light_fx");
         let blit = window_format.map(|f| full_screen(&device, "blit", &blit_layout, &blit_module, "fs", f));
 
         let atlas = device.create_texture_with_data(
@@ -606,6 +631,7 @@ impl Renderer {
             looked_at: None,
             moved: [0.0; 2],
             ui,
+            tiles,
             timing,
             max_size,
             font: font_view,
@@ -729,6 +755,13 @@ impl Renderer {
             out.chunks_exact_mut(4).for_each(|px| px.swap(0, 2));
         }
         (out, w, h)
+    }
+
+    /// The ground's tile layer every frame from now on is drawn with; `None` for none. Call it every frame with
+    /// `scene.tiles.as_ref()`: it costs nothing unless the map has changed since the last call. An error (a map or sheet
+    /// larger than the adapter's textures) is given once, and no tiles are drawn.
+    pub fn set_tiles(&mut self, map: Option<&crate::tiles::TileMap>) -> Result<(), String> {
+        self.tiles.set(&self.device, &self.queue, self.max_size, map)
     }
 
     /// Stream one RGBA frame from a CPU sheet into an existing flat sprite cell.
@@ -862,6 +895,7 @@ impl Renderer {
         self.moved[1] = (self.moved[1] + (dx * s + dy * c) * globals.view[2]).rem_euclid(1024.0);
         let mut globals = *globals;
         [globals.shake[2], globals.shake[3]] = self.moved;
+        [globals.tiles, globals.tiles2] = self.tiles.params;
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         if instances.len() > self.capacity {
             self.capacity = instances.len().next_power_of_two();
@@ -943,6 +977,9 @@ impl Renderer {
             let mut pass = colour_pass(&mut encoder, view, &self.timing, slot);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bind, &[]);
+            if slot == 3 {
+                pass.set_bind_group(1, &self.tiles.bind, &[]);
+            }
             pass.draw(0..3, 0..1);
         }
         if let Some(own) = &mut own {

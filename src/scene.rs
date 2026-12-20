@@ -349,6 +349,13 @@ pub struct Scene {
     pub lights: Vec<Light>,
     pub weather: Weather,
     pub dither: Dither,
+    /// The ground's tile layer: paths, floors and markings painted from a sheet of tiles over the ground the shader
+    /// draws. `None` (the usual) costs nothing. See `tiles::TileMap`.
+    pub tiles: Option<crate::tiles::TileMap>,
+    /// Softer shadows on the ground: this many px either side of a shadow's edge are broken up with the dither
+    /// pattern (`Scene::dither`), 0 to 3. 0, the usual, is a hard edge. Shadows darken the ground and whatever is
+    /// painted on it either way: a marking under a shadow stays readable.
+    pub shadow_edge: f32,
     pub wind: Wind,
     /// Filled by whoever moves the things that push: clear it and push the current ones each frame.
     /// Only the first `render::MAX_PUSHERS` (16) reach the GPU.
@@ -489,6 +496,8 @@ impl Scene {
             lights: Vec::new(),
             weather: Weather::default(),
             dither: Dither::default(),
+            tiles: None,
+            shadow_edge: 0.0,
             wind: Wind::default(),
             pushers: Vec::new(),
             pusher_object: None,

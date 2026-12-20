@@ -27,6 +27,9 @@ struct Globals {
   light_col: array<vec4<f32>, 16>,   // colour 0..1
   water: vec4<f32>,       // a stream: the y it runs along, its swing, the length of a swing, half its width (0: none)
   weather: vec4<f32>,     // rain 0..1, fog 0..1, dither pattern 0 noise / 2 coarse / 4 fine, steps in a light
+  tiles: vec4<f32>,       // the ground's tile layer: the map's corner x, y in the world, px along a tile (0: none), tiles in a row of the sheet
+  tiles2: vec4<f32>,      // cells across and down the map, tiles on the sheet
+  shadow: vec4<f32>,      // px either side of a ground shadow's edge that are dithered (0: a hard edge)
 }
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var colour_tex: texture_2d<f32>;
@@ -34,6 +37,9 @@ struct Globals {
 @group(0) @binding(3) var lamp_tex: texture_2d<u32>;
 @group(0) @binding(4) var fx_tex: texture_2d<f32>;     // effects: colour times opacity, opacity
 @group(0) @binding(5) var glow_tex: texture_2d<f32>;   // effects that shine: their colour
+// The ground's tile layer (tiles.rs), in a group of its own: one pixel each when a scene has none.
+@group(1) @binding(0) var tile_map: texture_2d<u32>;   // a cell: 0 empty, or the tile's number from 1 | quarter turns << 12 | mirrored << 14
+@group(1) @binding(1) var tile_sheet: texture_2d<f32>; // the tiles, side by side
 
 const LAMP: u32 = 4u;
 const SHADOW: u32 = 8u;
@@ -245,6 +251,59 @@ fn ground_at(p: vec2<f32>) -> vec3<f32> {
   return road;
 }
 
+// The ground with the scene's tile layer painted over it: `base` where the cell is empty or the tile's pixel is
+// see-through. A tile pixel is read whole, never filtered, at the whole world px under the screen pixel, so tiles
+// turn and squash with the camera like the rest of the ground. `Tile::source` in tiles.rs does the same sum.
+fn tiles_over(base: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
+  let size = i32(g.tiles.z);
+  if (size == 0) { return base; }
+  let w = vec2<i32>(world_at(p) - g.tiles.xy);
+  if (w.x < 0 || w.y < 0) { return base; }
+  let c = w / size;
+  if (c.x >= i32(g.tiles2.x) || c.y >= i32(g.tiles2.y)) { return base; }
+  let cell = textureLoad(tile_map, c, 0).r;
+  let number = i32(cell & 0xFFFu);
+  if (number == 0 || number > i32(g.tiles2.z)) { return base; }      // empty, or a tile the sheet does not have
+  let l = w - c * size;
+  let n = size - 1;
+  var s = l;
+  switch ((cell >> 12u) & 3u) {
+    case 1u { s = vec2<i32>(l.y, n - l.x); }
+    case 2u { s = vec2<i32>(n - l.x, n - l.y); }
+    case 3u { s = vec2<i32>(n - l.y, l.x); }
+    default {}
+  }
+  if ((cell & 0x4000u) != 0u) { s.x = n - s.x; }
+  let columns = i32(g.tiles.w);
+  let t = textureLoad(tile_sheet, vec2<i32>((number - 1) % columns, (number - 1) / columns) * size + s, 0);
+  if (t.a >= 1.0) { return t.rgb * 255.0; }
+  if (t.a <= 0.0) { return base; }
+  return px(mix(base, t.rgb * 255.0, t.a));                          // a stain: partly see-through
+}
+
+// Whether a ground pixel is in shadow when shadows have a dithered edge (`Scene::shadow_edge` px either side of it).
+// It looks along eight directions for the nearest ground pixel of the other kind (lit for a shadowed pixel, shadowed
+// for a lit one): the nearer that is, the nearer to half the pixel's share of shadow, and the pattern (`speck`)
+// decides. Pixels an object covers are not ground and say nothing either way, so a shadow stays whole where it
+// runs under the thing that casts it.
+fn soft_shadow(p: vec2<i32>, shadowed: bool, speck: f32) -> bool {
+  let reach = i32(g.shadow.x);
+  let size = vec2<i32>(textureDimensions(info_tex));
+  var near = reach + 1;
+  for (var k = reach; k >= 1; k--) {
+    for (var n = 0; n < 9; n++) {
+      if (n == 4) { continue; }
+      let q = p + vec2<i32>(n % 3 - 1, n / 3 - 1) * k;
+      if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) { continue; }
+      let i = textureLoad(info_tex, q, 0).g;
+      if ((i & OBJECT) == 0u && ((i & SHADOW) != 0u) != shadowed) { near = k; }
+    }
+  }
+  if (near > reach) { return shadowed; }
+  let part = 0.5 - f32(near) / f32(2 * reach + 1);
+  return select(part, 1.0 - part, shadowed) > speck;
+}
+
 // Halo: every lamp pixel within reach of `p` adds a little of its colour.
 fn halo(p: vec2<i32>) -> vec3<f32> {
   var acc = vec3<f32>(0.0);
@@ -336,7 +395,7 @@ fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
     if (fx) { acc = halo_fx(p); } else { acc = halo(p); }
   }
   let m = max(acc.r, max(acc.g, acc.b));
-  let ground = floor_colour(pos.xy);
+  let ground = tiles_over(floor_colour(pos.xy), pos.xy);
   let ordered = g.weather.z > 0.5 && !object;
   let speck = grain(pos.xy, ordered);
 
@@ -351,7 +410,10 @@ fn light(pos: vec4<f32>, fx: bool) -> vec4<f32> {
     var a = floor(min(170.0, m * 1.5) + 0.5) / 255.0;                                  // a translucent glow over the ground
     if (ordered) { a = floor(a * GLOW_STEPS + speck) / GLOW_STEPS; }
     out = px(acc / m * 255.0) * a + ground * (1.0 - a);
-  } else if ((me.g & SHADOW) != 0u) {
+  } else if (g.shadow.x < 0.5) {
+    // a shadow darkens the ground, it does not cover it: what is painted there (a tile, a road marking) stays readable
+    if ((me.g & SHADOW) != 0u) { out = ground * (1.0 - 120.0 / 255.0); }
+  } else if (soft_shadow(p, (me.g & SHADOW) != 0u, speck)) {
     out = ground * (1.0 - 120.0 / 255.0);
   }
   // The time of day colours everything but the lamps. Near a light the pixel goes back toward what it was before
