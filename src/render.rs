@@ -13,9 +13,10 @@ use crate::assets::{Assets, ATLAS_W};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-const COLOUR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const INFO: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Uint;
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// The formats of what a frame is drawn into, for a game that draws a pass of its own (`Renderer::draw_with`).
+pub const COLOUR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub const INFO: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Uint;
+pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const LAMPS: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
 
 /// Lifts are divided by this to make a depth, so nothing may be raised further than this many px.
@@ -121,6 +122,36 @@ pub struct Globals {
     pub weather: [f32; 4],
 }
 
+/// When in a frame a game's own pass is asked for (`Renderer::draw_with`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Stage {
+    /// After the objects and solid sprites, before the light: what is drawn into `colour`, `info` and `depth` now
+    /// is lit, outlined and shadowed like the engine's own things.
+    Scene,
+    /// After the light and the effects, before the UI: what is drawn into `picture` now is seen as it is drawn.
+    /// `depth` still holds the scene's, to test against.
+    Picture,
+}
+
+/// What a game's own pass may draw into. Begin a render pass with `LoadOp::Load` and `StoreOp::Store` on what
+/// you use, or the engine's work is lost.
+pub struct Views<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    /// The low-res picture's width and height.
+    pub size: (u32, u32),
+    /// Every object pixel's own colour, before light (`COLOUR`).
+    pub colour: &'a wgpu::TextureView,
+    /// Height and flags of every pixel, as `shaders/slices.wgsl` describes them (`INFO`): red is the height above
+    /// the ground plus one, green 16 for an object's pixel, and 0, 0 is bare ground, which the light pass paints.
+    pub info: &'a wgpu::TextureView,
+    /// The depth the engine tests with (`DEPTH`): greater is nearer, 0 is the bare ground, and an object's slice has
+    /// what `Instance::ltd[2]` says.
+    pub depth: &'a wgpu::TextureView,
+    /// The finished picture (`COLOUR`). Only at `Stage::Picture` is there anything in it.
+    pub picture: &'a wgpu::TextureView,
+}
+
 /// The passes `Renderer::pass_times` reports, in order.
 pub const PASSES: usize = 5;
 
@@ -197,6 +228,61 @@ pub struct Renderer {
     /// Timestamp queries around the passes, when the adapter has them.
     timing: Option<(wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer)>,
     pub max_size: u32,
+    /// The font picture, for a second UI.
+    font: wgpu::TextureView,
+    /// A UI drawn at the window's resolution over the stretched picture: made the first time `set_hud` is given one.
+    hud: Option<Hud>,
+    /// The format of what the picture is stretched onto: the window's, or the picture's own without a window.
+    screen_format: wgpu::TextureFormat,
+    /// Without a window: the stretched picture with the HUD over it that `read_screen` made last.
+    screen: Option<(wgpu::Texture, wgpu::TextureView)>,
+}
+
+/// A UI at the resolution of the window (`Renderer::set_hud`).
+struct Hud {
+    pipeline: wgpu::RenderPipeline,
+    bind: wgpu::BindGroup,
+    /// The UI's width and height in its own px, where the picture's UI reads the picture's size.
+    size: wgpu::Buffer,
+    quads: wgpu::Buffer,
+    capacity: usize,
+    count: usize,
+}
+
+/// The UI's bind group layout (a size and the font) and its pipeline for a target of this format.
+fn ui_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("ui"),
+        entries: &[uniform_entry(), tex_entry(1, wgpu::TextureSampleType::Float { filterable: false })],
+    });
+    let module = device.create_shader_module(wgpu::include_wgsl!("shaders/ui.wgsl"));
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ui"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("ui"),
+        layout: Some(&pl),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<crate::ui::UiQuad>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Unorm8x4],
+            })],
+        },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::COLOR })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    (layout, pipeline)
 }
 
 fn tex_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
@@ -458,6 +544,7 @@ impl Renderer {
             let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: PASSES as u64 * 16, usage, mapped_at_creation: false });
             (set, buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC), buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ))
         });
+        let font_view;
         let ui = {
             let (w, h) = crate::ui::FONT_SIZE;
             let extent = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
@@ -478,44 +565,15 @@ impl Renderer {
                 wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h) },
                 extent,
             );
-            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("ui"),
-                entries: &[uniform_entry(), tex_entry(1, wgpu::TextureSampleType::Float { filterable: false })],
-            });
+            font_view = font.create_view(&Default::default());
+            let (layout, pipeline) = ui_pipeline(&device, COLOUR);
             let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ui"),
                 layout: &layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&font.create_view(&Default::default())) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&font_view) },
                 ],
-            });
-            let module = device.create_shader_module(wgpu::include_wgsl!("shaders/ui.wgsl"));
-            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ui"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("ui"),
-                layout: Some(&pl),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<crate::ui::UiQuad>() as u64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Unorm8x4],
-                    })],
-                },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format: COLOUR, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::COLOR })],
-                }),
-                multiview_mask: None,
-                cache: None,
             });
             (pipeline, bind, Self::ui_buffer(&device, 1024), 1024, 0)
         };
@@ -550,6 +608,10 @@ impl Renderer {
             ui,
             timing,
             max_size,
+            font: font_view,
+            hud: None,
+            screen_format: window_format.unwrap_or(COLOUR),
+            screen: None,
         })
     }
 
@@ -570,6 +632,103 @@ impl Renderer {
         }
         self.queue.write_buffer(&self.ui.2, 0, bytemuck::cast_slice(quads));
         self.ui.4 = quads.len();
+    }
+
+    /// A second UI, drawn at the resolution of the window over the stretched picture, so its text and shapes are
+    /// as sharp as the screen however coarse the picture is. `size` is the UI's width and height in its own px
+    /// (`Ui::size`): that much is laid over the whole window, bars beside the picture included. An empty list for
+    /// none. It is seen in a window, and in what `read_screen` gives; the low-res picture itself never has it.
+    pub fn set_hud(&mut self, quads: &[crate::ui::UiQuad], size: [f32; 2]) {
+        if self.hud.is_none() {
+            if quads.is_empty() {
+                return;
+            }
+            let (layout, pipeline) = ui_pipeline(&self.device, self.screen_format);
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("hud size"), size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("hud"),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.font) },
+                ],
+            });
+            self.hud = Some(Hud { pipeline, bind, size: buffer, quads: Self::ui_buffer(&self.device, 1024), capacity: 1024, count: 0 });
+        }
+        let Some(hud) = &mut self.hud else { return };
+        if quads.len() > hud.capacity {
+            hud.capacity = quads.len().next_power_of_two();
+            hud.quads = Self::ui_buffer(&self.device, hud.capacity);
+        }
+        self.queue.write_buffer(&hud.size, 0, bytemuck::cast_slice(&[size[0].max(1.0), size[1].max(1.0), 0.0, 0.0]));
+        self.queue.write_buffer(&hud.quads, 0, bytemuck::cast_slice(quads));
+        hud.count = quads.len();
+    }
+
+    /// Draws the HUD, if there is one, over what is in `view`.
+    fn hud_pass(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
+        let Some(hud) = self.hud.as_ref().filter(|hud| hud.count > 0) else { return };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hud"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&hud.pipeline);
+        pass.set_bind_group(0, &hud.bind, &[]);
+        pass.set_vertex_buffer(0, hud.quads.slice(..));
+        pass.draw(0..4, 0..hud.count as u32);
+    }
+
+    /// What a window `scale` screen px to the picture px would show after the last `draw`: the picture, every px
+    /// `scale` x `scale`, with the HUD of `set_hud` over it. RGBA bytes, then the width and height. Needs no
+    /// window. Blocks. (The scale is made smaller if the adapter cannot hold a picture that large.)
+    pub fn read_screen(&mut self, scale: u32) -> (Vec<u8>, u32, u32) {
+        let (pw, ph) = self.targets.size;
+        let scale = scale.clamp(1, (self.max_size / pw.max(ph)).max(1));
+        let (w, h) = (pw * scale, ph * scale);
+        if self.blit.is_none() {
+            let module = self.device.create_shader_module(wgpu::include_wgsl!("shaders/blit.wgsl"));
+            self.blit = Some(full_screen(&self.device, "blit", &self.layouts[3], &module, "fs", self.screen_format));
+        }
+        if self.screen.as_ref().is_none_or(|(t, _)| (t.width(), t.height()) != (w, h)) {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("screen"),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.screen_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let view = texture.create_view(&Default::default());
+            self.screen = Some((texture, view));
+        }
+        let (Some((texture, view)), Some(blit)) = (&self.screen, &self.blit) else { unreachable!() };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = colour_pass(&mut encoder, view, &None, 0);
+            pass.set_pipeline(blit);
+            pass.set_bind_group(0, &self.targets.blit_bind[0], &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.hud_pass(&mut encoder, view);
+        self.queue.submit([encoder.finish()]);
+        let mut out = self.read_back(texture, w, h);
+        // a window may keep blue first
+        if matches!(self.screen_format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb) {
+            out.chunks_exact_mut(4).for_each(|px| px.swap(0, 2));
+        }
+        (out, w, h)
     }
 
     /// Stream one RGBA frame from a CPU sheet into an existing flat sprite cell.
@@ -675,6 +834,24 @@ impl Renderer {
     pub fn draw(
         &mut self, globals: &Globals, instances: &[Instance], sprites: &[SpriteInstance], effects: &[SpriteInstance], window: Option<(&wgpu::TextureView, bool)>,
     ) {
+        self.draw_frame(globals, instances, sprites, effects, window, None);
+    }
+
+    /// `draw` for a game that draws something of its own into the frame, with its own pipelines: `own` is called
+    /// twice, at `Stage::Scene` and at `Stage::Picture`, with the frame's command encoder and the engine's colour,
+    /// info, depth and picture to begin a render pass on. The depth is then kept for the whole frame, which costs a
+    /// little: use `draw` when there is nothing to add.
+    pub fn draw_with(
+        &mut self, globals: &Globals, instances: &[Instance], sprites: &[SpriteInstance], effects: &[SpriteInstance], window: Option<(&wgpu::TextureView, bool)>,
+        own: &mut dyn FnMut(Stage, &mut wgpu::CommandEncoder, &Views),
+    ) {
+        self.draw_frame(globals, instances, sprites, effects, window, Some(own));
+    }
+
+    fn draw_frame(
+        &mut self, globals: &Globals, instances: &[Instance], sprites: &[SpriteInstance], effects: &[SpriteInstance], window: Option<(&wgpu::TextureView, bool)>,
+        mut own: Option<&mut dyn FnMut(Stage, &mut wgpu::CommandEncoder, &Views)>,
+    ) {
         self.fx_drawn = !effects.is_empty();
         // The dither pattern moves with the ground. How far that went is added up move by move, so that a camera that
         // turns does so about the middle of the picture and not about a corner of the world far away.
@@ -701,6 +878,7 @@ impl Renderer {
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let t = &self.targets;
+        let views = Views { device: &self.device, queue: &self.queue, size: t.size, colour: &t.colour, info: &t.info, depth: &t.depth, picture: &t.picture_view };
         {
             let clear = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -712,7 +890,7 @@ impl Renderer {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &t.depth,
                     // the depth is kept only when an effects pass is coming to test against it
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: if effects.is_empty() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } }),
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: if effects.is_empty() && own.is_none() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: stamps(&self.timing, 0),
@@ -732,6 +910,9 @@ impl Renderer {
                 pass.draw(0..4, 0..sprites.len() as u32);
             }
         }
+        if let Some(own) = &mut own {
+            own(Stage::Scene, &mut encoder, &views);
+        }
         if !effects.is_empty() {
             let clear = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -742,7 +923,7 @@ impl Renderer {
                 ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &t.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }),
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: if own.is_none() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: stamps(&self.timing, 4),
@@ -763,6 +944,9 @@ impl Renderer {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bind, &[]);
             pass.draw(0..3, 0..1);
+        }
+        if let Some(own) = &mut own {
+            own(Stage::Picture, &mut encoder, &views);
         }
         if self.ui.4 > 0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -791,6 +975,9 @@ impl Renderer {
             }
             pass.set_bind_group(0, &t.blit_bind[smooth as usize], &[]);
             pass.draw(0..3, 0..1);
+        }
+        if let Some((view, _)) = window {
+            self.hud_pass(&mut encoder, view);
         }
         if let Some((set, resolve, read)) = &self.timing {
             // the effects pass has the last two queries; a frame without one leaves them unwritten and unread
@@ -829,6 +1016,11 @@ impl Renderer {
     /// The finished low-res picture as RGBA bytes. Blocks.
     pub fn read_picture(&self) -> Vec<u8> {
         let (w, h) = self.targets.size;
+        self.read_back(&self.targets.picture, w, h)
+    }
+
+    /// A texture of four bytes a px, as those bytes. Blocks.
+    fn read_back(&self, texture: &wgpu::Texture, w: u32, h: u32) -> Vec<u8> {
         let stride = (w * 4).div_ceil(256) * 256;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -838,7 +1030,7 @@ impl Renderer {
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture: &self.targets.picture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: Some(h) } },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
