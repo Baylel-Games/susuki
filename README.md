@@ -34,6 +34,9 @@ node tools/build-web.js                 # builds the field, Rainstrike and Aegea
 node tools/serve-web.js                 # then open http://localhost:8080
 ```
 
+`node tools/build-lab.js` builds a test page, `lab.html`: a tab for every engine feature with a small live scene and a
+list of what to look for.
+
 The page needs a browser with WebGPU. Assets and levels travel in one pack file inside the build.
 
 ## What is in the repository
@@ -253,9 +256,9 @@ has no wind).
 
 ## Not done yet
 
-- The newer engine features have been drawn and checked without a window only. Never run in a window or a browser: a game's
-  own camera and tilt (`Play::camera`, `Play::tilt`), a fixed picture size, the screen-resolution HUD on a real surface and
-  its pointer mapping, ground tiles, and see-through and tilted objects. The browser build of all of them compiles.
+- The newer engine features run in a browser (Chromium 156 on Windows): every scene of the test page, `lab.html`, starts and
+  draws without an error, and the pointer lands on the exact pixel with the UI in the picture and at the window's
+  resolution. Not tried: Safari, Firefox, a phone, a screen with more than one device px to the CSS px, and a native window.
 - See-through things do not blend with each other: the nearer one shows. A see-through lamp casts no halo, effect
   particles are not hidden by see-through things, and a see-through object has no outline where it crosses a solid one.
 - A tilted object is lit with one height for each slice, does not sway, and looks slightly different from the same object

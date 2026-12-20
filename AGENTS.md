@@ -56,6 +56,7 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
 | `examples/lamplighter/` | Starter game without fighting, under 900 lines: walk, light lanterns, a timer, title, pause, won and lost screens, objects of its own |
 | `examples/rainstrike/` | Starter game: a brawler in a harbor, with its own camera and ground shader |
 | `examples/viraj/` | Starter game: Aegean Rally. Driving physics, rivals, its own light shader. About 240 MB of art and music; README.md says how to clone without it |
+| `examples/lab/`, `web/lab.html` | The browser test page and its program: one live scene per engine feature, shown as tabs |
 | `examples/stacks.rs`, `examples/hooks.rs` | Not games: demos and self-checks of how stacks are drawn, and of the UI shapes, HUD and `Play` hooks |
 | `src/tiles.rs` | The ground's tile layer. `assets/tiles/ground.png` and `levels/tiles.json` are its demo, made by `node tools/make-tiles.js` |
 | `src/shaders/slabs.wgsl`, `see_through.wgsl` | Tinted, see-through and tilted objects; appended to `slices` and `light` |
@@ -165,7 +166,13 @@ rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version VERSION    # the wasm-bindgen version in Cargo.lock
 node tools/build-web.js                             # builds the games into web/; add a new one to the list in this file
 node tools/serve-web.js                             # then open http://localhost:8080
+node tools/build-lab.js                             # the test page: then open http://localhost:8080/lab.html
 ```
+
+`web/lab.html` is the browser test page: a tab for every engine feature, each a small live scene of `examples/lab` with a
+list of what to look for. "Run every scene" opens them all and notes which start, draw and stay free of errors; a person
+ticks the rest. After a change to drawing, the UI or `app`, build it and run every scene. A new feature gets a scene in
+`examples/lab/main.rs` and a tab in the `TABS` list of `web/lab.html`. Link to one scene with `lab.html#tiles/1`.
 
 ## Before you finish
 

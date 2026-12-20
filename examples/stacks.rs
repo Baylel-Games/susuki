@@ -229,7 +229,11 @@ fn speeds(assets: &Assets, id: &str) -> Result<Scene, String> {
 }
 
 fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
-    let name = args.scene.as_deref().unwrap_or("see-through");
+    build(args.scene.as_deref().unwrap_or("see-through"), assets)
+}
+
+/// The scene called `name`. Public for examples/lab, the browser test page, which shows these scenes too.
+pub fn build(name: &str, assets: &Assets) -> Result<Setup, String> {
     let scene = match name.split_once('-') {
         _ if name == "see-through" => see_through(assets)?,
         _ if name == "all-solid" => {

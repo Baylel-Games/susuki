@@ -455,9 +455,14 @@ impl Play for Hooks {
 }
 
 fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
+    build(args.scene.as_deref().unwrap_or("city"), args, assets)
+}
+
+/// The scene called `name`. Public for examples/lab, the browser test page, which shows these scenes too.
+pub fn build(name: &str, args: &Args, assets: &Assets) -> Result<Setup, String> {
     let scene = Scene::city(assets, args.count.unwrap_or(2500), 7)?;
     let mut play = Hooks::new(args, &scene)?;
-    match args.scene.as_deref().unwrap_or("city") {
+    match name {
         "city" => Ok(Setup { play: Some(Box::new(play)), ..Setup::new(scene) }),
         "director" => {
             let ship = assets.def("gunship").ok_or("the director needs an object called gunship")?;
