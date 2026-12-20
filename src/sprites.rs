@@ -447,3 +447,77 @@ pub fn write_placeholders(dir: &Path) -> Result<(), String> {
     let text = serde_json::to_string_pretty(&serde_json::json!({ "sheets": sheets })).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("sprites.json"), text).map_err(|e| format!("{}: {e}", dir.display()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of stand-in sheets, with `change` applied to its sprites.json.
+    fn folder(name: &str, change: impl Fn(&mut serde_json::Value)) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("susuki-sprites-{}-{name}", std::process::id())).join("sprites");
+        std::fs::create_dir_all(&dir).unwrap();
+        write_placeholders(&dir).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("sprites.json")).unwrap()).unwrap();
+        change(&mut json);
+        std::fs::write(dir.join("sprites.json"), json.to_string()).unwrap();
+        dir
+    }
+
+    /// The pixels of a sheet's first cell.
+    fn cell(set: &SpriteSet, sheet: usize) -> Vec<u8> {
+        let [x, y, w, h] = set.sheets[sheet].cell(0, 0, 0).map(|v| v as u32);
+        (y..y + h).flat_map(|line| set.atlas[((line * set.atlas_w + x) * 4) as usize..((line * set.atlas_w + x + w) * 4) as usize].to_vec()).collect()
+    }
+
+    #[test]
+    fn sprite_folders_load_as_one_set() {
+        let first = folder("first", |_| {});
+        // a second folder with sheets of its own: the same pictures under other ids
+        let more = folder("more", |json| {
+            for s in json["sheets"].as_array_mut().unwrap() {
+                s["id"] = format!("{}-b", s["id"].as_str().unwrap()).into();
+            }
+        });
+        let alone = load(&first).unwrap();
+        let both = load_packs(&[&first, &more]).unwrap();
+        assert_eq!(both.sheets.len(), alone.sheets.len() * 2);
+        for (n, s) in alone.sheets.iter().enumerate() {
+            assert_eq!(both.sheet(&s.id), Some(n), "{} keeps its place", s.id);
+            assert_eq!(both.sheet(&format!("{}-b", s.id)), Some(alone.sheets.len() + n));
+            assert!(cell(&both, n) == cell(&alone, n) && cell(&both, alone.sheets.len() + n) == cell(&alone, n));
+        }
+        // no two sheets share a pixel of the atlas
+        let mut taken = vec![false; (both.atlas_w * both.atlas_h) as usize];
+        for s in &both.sheets {
+            let rows = s.anims.iter().map(|a| a.row + a.dirs).max().unwrap();
+            let cols = s.anims.iter().map(|a| a.frames).max().unwrap();
+            for y in s.at[1]..s.at[1] + rows * s.frame[1] {
+                for x in s.at[0]..s.at[0] + cols * s.frame[0] {
+                    assert!(!std::mem::replace(&mut taken[(y * both.atlas_w + x) as usize], true), "{}: pixel {x},{y} is taken", s.id);
+                }
+            }
+        }
+        // the same ids twice is an error, unless the later folder says it replaces them
+        let e = load_packs(&[&first, &first]).err().unwrap();
+        assert!(e.contains("it is in both") && e.contains("\"replace\""), "{e}");
+        let skin = folder("skin", |json| {
+            json["replace"] = serde_json::json!(["dust"]);
+            let sheets = json["sheets"].as_array_mut().unwrap();
+            sheets.retain(|s| s["id"] == "dust");
+            // drawn from another picture, to tell them apart
+            sheets[0]["file"] = "sprites/blood.png".into();
+            sheets[0]["frameW"] = 8.into();
+            sheets[0]["frameH"] = 8.into();
+            sheets[0]["anims"]["play"]["frames"] = 3.into();
+        });
+        let skinned = load_packs(&[&first, &skin]).unwrap();
+        assert_eq!(skinned.sheets.len(), alone.sheets.len());
+        let (dust, blood) = (alone.sheet("dust").unwrap(), alone.sheet("blood").unwrap());
+        assert_eq!(skinned.sheet("dust"), Some(dust));
+        assert!(cell(&skinned, dust) == cell(&alone, blood) && skinned.sheets[dust].frame == [8, 8]);
+        assert!(load_packs(&[]).unwrap().sheets.is_empty());
+        for dir in [first, more, skin] {
+            std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+        }
+    }
+}

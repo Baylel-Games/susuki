@@ -616,16 +616,39 @@ mod tests {
     }
 
     /// The packer this one replaced, for comparing: rows as tall as their tallest rectangle, in the order given.
-    fn shelves(sizes: &[[u32; 2]], width: u32) -> u32 {
+    fn shelf_places(sizes: &[[u32; 2]], width: u32) -> (Vec<[u32; 2]>, u32) {
         let (mut x, mut y, mut row) = (0, 0, 0);
+        let mut places = Vec::new();
         for &[w, h] in sizes {
             if x + w > width {
                 (x, y, row) = (0, y + row, 0);
             }
+            places.push([x, y]);
             x += w;
             row = row.max(h);
         }
-        y + row
+        (places, y + row)
+    }
+
+    fn shelves(sizes: &[[u32; 2]], width: u32) -> u32 {
+        shelf_places(sizes, width).1
+    }
+
+    /// An atlas as a picture at a quarter of its size, for looking at how full it is: empty room is dark blue.
+    fn atlas_picture(file: &str, cuts: &[&Cut], px: &[u8], places: &[[u32; 2]], height: u32) {
+        let (w, h) = (ATLAS_W / 4, height.div_ceil(4));
+        let mut out: Vec<u8> = [16, 20, 44, 255].repeat((w * h) as usize);
+        for (cut, at) in cuts.iter().zip(places) {
+            for y in (0..cut.h).filter(|y| (at[1] + y) % 4 == 0) {
+                for x in (0..cut.w).filter(|x| (at[0] + x) % 4 == 0) {
+                    let from = cut.from + ((y * cut.w + x) * 4) as usize;
+                    let to = (((at[1] + y) / 4 * w + (at[0] + x) / 4) * 4) as usize;
+                    // a slice's own empty pixels are grey: room the atlas holds but nothing is drawn from
+                    out[to..to + 3].copy_from_slice(if px[from + 3] == 0 { &[70, 74, 84] } else { &px[from..from + 3] });
+                }
+            }
+        }
+        crate::render::write_png(Path::new(file), &out, w, h).unwrap();
     }
 
     /// Nothing sticks out of the strip and no two rectangles share a pixel.
@@ -694,8 +717,155 @@ mod tests {
         assert!(pack(&[[65, 2]], 64).unwrap_err().contains("65 px wide"));
     }
 
+    const SHARED: &str = "assets";
+    const OWN: &str = "examples/lamplighter/assets";
+
+    /// The pixels of every slice of an object, read out of the atlas: what is drawn, wherever the packer put it.
+    fn pixels(a: &Assets, def: usize) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for p in &a.defs[def].paints {
+            for s in p.frames.iter().chain(p.parts.iter().flatten()).flat_map(|sheet| &sheet.slices) {
+                let mut px = Vec::new();
+                for y in 0..s.h as u32 {
+                    let from = (((s.y as u32 + y) * ATLAS_W + s.x as u32) * 4) as usize;
+                    px.extend_from_slice(&a.atlas[from..from + s.w as usize * 4]);
+                }
+                out.push(px);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_second_pack_comes_after_the_first_and_moves_nothing() {
+        let first = load(Path::new(SHARED), None).unwrap();
+        let own = load(Path::new(OWN), None).unwrap();
+        let both = load_packs(&[Path::new(SHARED), Path::new(OWN)], None).unwrap();
+        assert_eq!(both.defs.len(), first.defs.len() + own.defs.len());
+        for (alone, at, pack) in [(&first, 0, 0), (&own, first.defs.len(), 1)] {
+            for (n, d) in alone.defs.iter().enumerate() {
+                let b = &both.defs[at + n];
+                assert_eq!((b.id.as_str(), b.of.as_str(), b.size, b.pack), (d.id.as_str(), d.of.as_str(), d.size, pack));
+                assert_eq!(both.def(&d.id), Some(at + n), "{} keeps its place", d.id);
+                // the lamps of the first pack keep their numbers, those of the second follow them
+                let lamps = if pack == 0 { 0 } else { first.blinks.len() as u32 };
+                assert!(b.paints.iter().zip(&d.paints).all(|(x, y)| x.blink_base == y.blink_base + lamps));
+                assert!(pixels(&both, at + n) == pixels(alone, n), "{} is drawn from the same pixels", d.id);
+            }
+        }
+        assert!(own.defs.iter().all(|d| first.def(&d.id).is_none()), "the game's folder holds only what the shared one has not");
+        assert_eq!(both.blinks.len(), first.blinks.len() + own.blinks.len());
+        assert_eq!(both.slice_count, first.slice_count + own.slice_count);
+        assert!(both.refs == first.refs && both.background == own.background);
+        assert_eq!(both.dirs, [PathBuf::from(SHARED), PathBuf::from(OWN)]);
+        // sizes are found across packs by what an object is a size of
+        let out = both.def("lantern-out").unwrap();
+        assert_eq!(both.sized(out, 1.5), both.def("lantern-out@1.5").unwrap());
+        assert_eq!(both.sized(both.def("lantern").unwrap(), 1.0), first.def("lantern").unwrap());
+        // the shared flat sprites come along, as they do alone
+        assert!(both.sprites.sheets.iter().map(|s| &s.id).eq(first.sprites.sheets.iter().map(|s| &s.id)) && !both.sprites.sheets.is_empty());
+        // and in the atlas of both no two slices share a pixel
+        let mut taken = vec![false; (ATLAS_W * both.atlas_h) as usize];
+        for d in &both.defs {
+            for s in d.paints.iter().flat_map(|p| p.frames.iter().chain(p.parts.iter().flatten())).flat_map(|sheet| &sheet.slices) {
+                for y in s.y as u32..s.y as u32 + s.h as u32 {
+                    for x in s.x as u32..s.x as u32 + s.w as u32 {
+                        assert!(!std::mem::replace(&mut taken[(y * ATLAS_W + x) as usize], true), "{}: two slices share pixel {x},{y}", d.id);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_same_id_in_two_packs_is_an_error_that_says_what_to_do() {
+        let e = load_packs(&[Path::new(OWN), Path::new(OWN)], None).err().unwrap();
+        assert!(e.contains("object lantern-out is in both") && e.contains("--replace lantern-out"), "{e}");
+    }
+
+    /// An object with no pictures: one paint with `lamps` blinking lamps.
+    fn fake(id: &str, pack: usize, lamps: usize) -> Loaded {
+        let def = ObjectDef {
+            id: id.to_string(),
+            of: id.split('@').next().unwrap().to_string(),
+            size: 1.0,
+            pack,
+            w: 1,
+            h: 1,
+            count: 1,
+            view: 1,
+            pos: [0.0; 2],
+            shadow_slice: 0,
+            light_scale: 1,
+            loop_secs: 1.0,
+            fps: 8.0,
+            rate: 1.0,
+            bob: None,
+            sway: 0.0,
+            solid: None,
+            parts: Vec::new(),
+            paints: vec![Paint { frames: Vec::new(), parts: Vec::new(), blink_base: 0 }],
+            radius: 1.0,
+            top: 1,
+        };
+        Loaded { def, cuts: Vec::new(), blinks: vec![vec![Blink { off: [0; 3], period: 1.0, on: 0.5, phase: 0.0 }; lamps]] }
+    }
+
+    fn two(first: &[(&str, usize)], second: &[(&str, usize)], replace: &[&str]) -> Result<Assets, String> {
+        let dirs = [Path::new("a"), Path::new("b")];
+        let mut all: Vec<Loaded> = first.iter().map(|(id, lamps)| fake(id, 0, *lamps)).collect();
+        let replace: Vec<String> = replace.iter().map(|s| s.to_string()).collect();
+        add_pack(&mut all, second.iter().map(|(id, lamps)| fake(id, 1, *lamps)).collect(), &replace, 1, &dirs)?;
+        finish(all, Vec::new(), &dirs, Vec::new(), [0; 3], SpriteSet::empty())
+    }
+
+    #[test]
+    fn a_pack_that_says_so_replaces_an_object_where_it_is() {
+        let first = [("rock", 0), ("lantern", 2), ("lantern@1.5", 2), ("car", 1)];
+        let a = two(&first, &[("lantern", 1), ("lantern@1.5", 1), ("own", 3)], &["lantern"]).unwrap();
+        let got: Vec<(&str, usize, u32)> = a.defs.iter().map(|d| (d.id.as_str(), d.pack, d.paints[0].blink_base)).collect();
+        // the lamps of the lantern that was replaced are gone, and take up none of the shader's room
+        assert_eq!(got, [("rock", 0, 0), ("lantern", 1, 0), ("lantern@1.5", 1, 1), ("car", 0, 2), ("own", 1, 3)]);
+        assert_eq!(a.blinks.len(), 6);
+        // without saying so it is an error, and so is a re-skin that leaves a size of the object as it was
+        let e = two(&first, &[("lantern", 1)], &[]).err().unwrap();
+        assert!(e.contains("object lantern is in both a and b") && e.contains("--replace lantern"), "{e}");
+        let e = two(&first, &[("lantern", 1)], &["lantern"]).err().unwrap();
+        assert!(e.contains("b replaces lantern but not lantern@1.5"), "{e}");
+        // naming an id nothing earlier has changes nothing
+        assert_eq!(two(&first, &[("own", 0)], &["own"]).unwrap().defs.len(), 5);
+    }
+
+    #[test]
+    fn the_lamps_of_all_packs_together_must_fit() {
+        assert_eq!(two(&[("a", 40)], &[("b", 24)], &[]).unwrap().blinks.len(), MAX_BLINKS);
+        let e = two(&[("a", 40)], &[("b", 25)], &[]).err().unwrap();
+        assert!(e.contains("65 blinking lamps in a and b"), "{e}");
+    }
+
+    #[test]
+    fn the_background_is_the_last_packs_and_the_reference_views_must_agree() {
+        let text = files::read_text(&Path::new(OWN).join("objects.json")).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        json["objects"] = serde_json::json!([]);
+        json["background"] = serde_json::json!([1, 2, 3]);
+        let dir = std::env::temp_dir().join(format!("susuki-packs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("objects.json"), json.to_string()).unwrap();
+        let a = load_packs(&[Path::new(OWN), &dir], None).unwrap();
+        assert_eq!(a.background, [1, 2, 3]);
+        assert_eq!(load_packs(&[&dir, Path::new(OWN)], None).unwrap().background, load(Path::new(OWN), None).unwrap().background);
+        json["refs"] = serde_json::json!([{ "turn": 90, "t": 0 }]);
+        std::fs::write(dir.join("objects.json"), json.to_string()).unwrap();
+        let e = load_packs(&[Path::new(OWN), &dir], None).err().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(e.contains("different views"), "{e}");
+        assert!(load_packs(&[], None).is_err());
+    }
+
     /// The atlas each asset folder of the repository needs, with the old packer and with this one, and how long
-    /// loading takes: `cargo test --release --lib atlas_report -- --ignored --nocapture`.
+    /// loading takes: `cargo test --release --lib atlas_report -- --ignored --nocapture`. It also writes both atlases
+    /// as pictures, out/atlas-NAME-rows.png and out/atlas-NAME-skyline.png.
     #[test]
     #[ignore]
     fn atlas_report() {
@@ -706,15 +876,23 @@ mod tests {
                 continue;
             }
             let start = std::time::Instant::now();
-            let (_, all) = read_pack(dir, 0, &mut Vec::new()).unwrap();
+            let mut px = Vec::new();
+            let (_, all) = read_pack(dir, 0, &mut px).unwrap();
             let read = start.elapsed().as_secs_f32() * 1e3;
             let sizes: Vec<[u32; 2]> = all.iter().flat_map(|l| l.cuts.iter().map(|c| [c.w, c.h])).collect();
             let area: u64 = sizes.iter().map(|s| (s[0] * s[1]) as u64).sum();
             let mut sorted = sizes.clone();
             sorted.sort_by_key(|s| (std::cmp::Reverse(s[1]), std::cmp::Reverse(s[0])));
             let start = std::time::Instant::now();
-            let (_, height) = pack(&sizes, ATLAS_W).unwrap();
+            let (places, height) = pack(&sizes, ATLAS_W).unwrap();
             let packing = start.elapsed().as_secs_f32() * 1e3;
+            if !sizes.is_empty() {
+                let cuts: Vec<&Cut> = all.iter().flat_map(|l| &l.cuts).collect();
+                let name = dir.iter().nth_back(1).filter(|_| dir.iter().count() > 1).unwrap_or(dir.as_os_str()).to_string_lossy().to_string();
+                let (rows, rows_h) = shelf_places(&sizes, ATLAS_W);
+                atlas_picture(&format!("out/atlas-{name}-rows.png"), &cuts, &px, &rows, rows_h);
+                atlas_picture(&format!("out/atlas-{name}-skyline.png"), &cuts, &px, &places, height);
+            }
             println!(
                 "{}: {} slices with pixels. Atlas {ATLAS_W} wide: rows in file order {} px, rows sorted by height {} px, skyline {} px, never under {} px. Reading and trimming {read:.1} ms, packing {packing:.2} ms",
                 dir.display(),

@@ -6,10 +6,12 @@
 //!   cargo test --release --example lamplighter                         the menus, pausing and starting again
 //!
 //! `meadow.rs` plants the meadow, `game.rs` has the rules, `hud.rs` the screens, `pilot.rs` the stand-in player.
-//! The unlit lantern and the lamplighter are drawn in art/. To make assets/ again, from the repository's root:
-//!   node tools/export.js --out examples/lamplighter/assets art/field-objects.html \
+//! The meadow's objects are the shared ones in assets/. The unlit lantern and the lamplighter are the game's own:
+//! they are drawn in art/ and exported into this folder's assets/, which is loaded after the shared pack (`PACKS`).
+//! To make assets/ again, from the repository's root:
+//!   node tools/export.js --out examples/lamplighter/assets --over assets \
 //!     examples/lamplighter/art/lantern-out.html examples/lamplighter/art/lamplighter.html
-//! There is no browser build of it yet: that needs a pack with these assets (`--pack`) and a `main` with `app::web_in`.
+//! There is no browser build of it yet: that needs a pack with these assets (`--pack`) and a `main` with `app::web_with`.
 
 mod game;
 mod hud;
@@ -26,7 +28,8 @@ use susuki::scene::Scene;
 use susuki::sound::Sound;
 use susuki::ui::{Ui, UiInput};
 
-const ASSETS: &str = "examples/lamplighter/assets";
+/// The packs the game loads, as one set of assets: the shared objects, then the few of its own.
+const PACKS: [&str; 2] = ["assets", "examples/lamplighter/assets"];
 const HELP: &str = "\
 lamplighter [options]
 
@@ -139,7 +142,7 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
 }
 
 fn main() {
-    app::main_in(ASSETS, "Lamplighter", &format!("{HELP}{}", app::OPTIONS), &|_| false, &make);
+    app::main_with(&PACKS, "Lamplighter", &format!("{HELP}{}", app::OPTIONS), &|_| false, &make);
 }
 
 #[cfg(test)]
@@ -151,7 +154,7 @@ mod tests {
 
     fn start(list: &str) -> (Lamplighter, Scene, Assets) {
         let args = app::parse(list.split_whitespace().map(str::to_string), "").unwrap();
-        let assets = susuki::assets::load(Path::new(ASSETS), Some(Path::new("assets/sprites"))).unwrap();
+        let assets = susuki::assets::load_packs(&PACKS.map(Path::new), None).unwrap();
         let (play, scene) = play(&args, &assets).unwrap();
         (play, scene, assets)
     }
