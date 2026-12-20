@@ -38,6 +38,7 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, Arena), String> {
             flash: 0.0,
             solid: if solid && d.solid.is_none() { Some(d.footprint()) } else { None },
             scale: 1.0,
+            ..Object::default()
         });
         true
     };

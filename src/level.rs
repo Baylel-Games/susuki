@@ -186,6 +186,7 @@ impl Level {
                 flash: 0.0,
                 solid: None,
                 scale: at(7, 1.0),
+                ..Object::default()
             });
         }
         let mut scene = Scene::new(objects, self.world, None, Effects::new(&assets.sprites));

@@ -49,6 +49,7 @@ pub fn build(assets: &Assets, seed: u64) -> Result<(Scene, World, Vec<usize>), S
         flash: 0.0,
         solid: None,
         scale: 1.0,
+        ..Object::default()
     };
     let near_lantern = |at: [f32; 2], r: f32| LANTERNS.iter().any(|l| dist(l.0, at) < r);
     let mut objects: Vec<Object> = LANTERNS.iter().map(|&(at, paint)| thing(out, paint, at, 0.0, 1.5)).collect();

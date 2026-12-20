@@ -132,7 +132,7 @@ pub struct Object {
     pub turn: f32,
     /// Px above the ground.
     pub alt: f32,
-    /// Added to the scene time, so identical objects do not move in step.
+    /// Added to the object's animation clock, so identical objects do not move in step.
     pub phase: f32,
     pub motion: Motion,
     /// Bend in the wind, 0..1, instead of the amount its `ObjectDef` gives. `None` for nearly everything.
@@ -144,6 +144,37 @@ pub struct Object {
     /// Times its drawn size: 1 as painted. Anything else is drawn with every slice pixel that many screen px wide
     /// and the stack that many times as tall (slices are repeated to fill the gaps), and its solid part grows too.
     pub scale: f32,
+    /// How fast its animation runs against the scene's clock: 1 as drawn, 0.5 at half speed, 0 frozen, negative
+    /// backwards. Frames, moving parts, bob and blinking lamps all follow it (`anim_time`); wind does not. Changing
+    /// it in the middle of a run makes the animation jump: `set_speed` changes it without one.
+    pub speed: f32,
+}
+
+impl Default for Object {
+    /// The first object of the assets, standing still at the world's corner as it was drawn. For filling in what a
+    /// literal leaves out: `Object { def, pos, ..Object::default() }`.
+    fn default() -> Object {
+        Object { def: 0, paint: 0, pos: [0.0, 0.0], turn: 0.0, alt: 0.0, phase: 0.0, motion: Motion::Still, sway: None, flash: 0.0, solid: None, scale: 1.0, speed: 1.0 }
+    }
+}
+
+impl Object {
+    /// Seconds into its animation when the scene's clock reads `time`.
+    pub fn anim_time(&self, time: f32) -> f32 {
+        anim_time(time, self.phase, self.speed)
+    }
+
+    /// Changes `speed` at scene time `time` and moves `phase` so that the animation carries on from where it is.
+    pub fn set_speed(&mut self, speed: f32, time: f32) {
+        self.phase = self.anim_time(time) - time * speed;
+        self.speed = speed;
+    }
+}
+
+/// An object's animation clock: the scene's, run at the object's `speed`, plus its `phase`. At speed 1 this is the
+/// plain sum it always was.
+pub fn anim_time(time: f32, phase: f32, speed: f32) -> f32 {
+    if speed == 1.0 { time + phase } else { time * speed + phase }
 }
 
 /// A flat sprite: a character (or anything else drawn as one upright picture) standing at a point on the ground.
@@ -472,7 +503,7 @@ pub fn facing(dir: [f32; 2]) -> f32 {
 impl Scene {
     /// One object standing where the skill's viewer puts it, for comparing pictures.
     pub fn single(def: usize, pos: [f32; 2], turn: f32, time: f32) -> Scene {
-        let objects = vec![Object { def, paint: 0, pos, turn, alt: 0.0, phase: 0.0, motion: Motion::Still, sway: Some(0.0), flash: 0.0, solid: None, scale: 1.0 }];
+        let objects = vec![Object { def, paint: 0, pos, turn, alt: 0.0, phase: 0.0, motion: Motion::Still, sway: Some(0.0), flash: 0.0, solid: None, scale: 1.0, ..Object::default() }];
         Scene { time, ..Scene::new(objects, [0.0, 0.0], None, Effects::default()) }
     }
 
@@ -530,6 +561,7 @@ impl Scene {
                     flash: 0.0,
                     solid: None,
                     scale: 1.0,
+                    ..Object::default()
                 });
             }
         }
@@ -546,6 +578,7 @@ impl Scene {
             flash: 0.0,
             solid: None,
             scale: 1.0,
+            ..Object::default()
         });
         let mut scene = Scene { pusher_object, ..Scene::new(objects, world, None, Effects::new(&assets.sprites)) };
         scene.update(0.0);
@@ -582,6 +615,7 @@ impl Scene {
                             flash: 0.0,
                             solid: None,
                             scale: 1.0,
+                            ..Object::default()
                         });
                     }
                 }
@@ -601,6 +635,7 @@ impl Scene {
                             flash: 0.0,
                             solid: None,
                             scale: 1.0,
+                            ..Object::default()
                         });
                     }
                 }
@@ -617,6 +652,7 @@ impl Scene {
                         flash: 0.0,
                         solid: None,
                         scale: 1.0,
+                        ..Object::default()
                     });
                 }
                 for i in 0..2 {
@@ -632,6 +668,7 @@ impl Scene {
                         flash: 0.0,
                         solid: None,
                         scale: 1.0,
+                        ..Object::default()
                     });
                 }
             }
@@ -651,6 +688,7 @@ impl Scene {
                 flash: 0.0,
                 solid: None,
                 scale: 1.0,
+                ..Object::default()
             }
         };
         let ground = objects.len();
@@ -764,7 +802,7 @@ impl Scene {
                 continue;
             }
             seen += 1;
-            emit_object(def, o, self.time + o.phase, cam.angle, opts, out);
+            emit_object(def, o, o.anim_time(self.time), cam.angle, opts, out);
         }
         seen
     }
@@ -776,7 +814,8 @@ const SHADOW_SLOPE: f32 = 0.3;
 const SHADOW_SWAY: f32 = 0.25;
 
 fn frame(sheets: &[Sheet], t: f32, fps: f32) -> &Sheet {
-    &sheets[(t * fps + 1e-4).floor().max(0.0) as usize % sheets.len()]
+    // a clock that runs backwards (`Object::speed` below 0) goes through the frames backwards, round and round
+    &sheets[((t * fps + 1e-4).floor() as i64).rem_euclid(sheets.len() as i64) as usize]
 }
 
 fn round(v: f32) -> f32 {
@@ -1150,5 +1189,64 @@ impl Scene {
             });
         }
         seen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sheets(n: usize) -> Vec<Sheet> {
+        (0..n).map(|i| Sheet { slices: vec![crate::assets::Slice { x: i as u16, y: 0, w: 1, h: 1, ox: 0, oy: 0 }] }).collect()
+    }
+
+    #[test]
+    fn speed_one_is_the_old_clock() {
+        // the very same sum, bit for bit: pictures of objects that do not use `speed` must not change
+        for (time, phase) in [(0.0f32, 0.0f32), (1.0 / 3.0, 0.17), (1234.567, 7.9), (0.1, -3.3)] {
+            assert_eq!(anim_time(time, phase, 1.0).to_bits(), (time + phase).to_bits());
+        }
+    }
+
+    #[test]
+    fn speed_scales_freezes_and_reverses_the_clock() {
+        assert_eq!(anim_time(10.0, 2.0, 0.5), 7.0);
+        assert_eq!(anim_time(10.0, 2.0, 0.0), 2.0);
+        assert_eq!(anim_time(99.0, 2.0, 0.0), 2.0);
+        assert_eq!(anim_time(10.0, 2.0, -1.0), -8.0);
+        let o = Object { phase: 1.5, speed: 2.0, ..Object::default() };
+        assert_eq!(o.anim_time(4.0), 9.5);
+    }
+
+    #[test]
+    fn set_speed_does_not_jump() {
+        let mut o = Object { phase: 0.4, ..Object::default() };
+        let before = o.anim_time(12.0);
+        o.set_speed(0.0, 12.0);
+        assert!((o.anim_time(12.0) - before).abs() < 1e-4);
+        assert!((o.anim_time(50.0) - before).abs() < 1e-4, "frozen: later is the same moment");
+        o.set_speed(-2.0, 50.0);
+        assert!((o.anim_time(50.0) - before).abs() < 1e-3);
+        assert!((o.anim_time(51.0) - (before - 2.0)).abs() < 1e-3, "and from there backwards at twice the speed");
+    }
+
+    #[test]
+    fn frames_run_forwards_and_backwards() {
+        let s = sheets(4);
+        let at = |t: f32| frame(&s, t, 10.0).slices[0].x;
+        assert_eq!([at(0.0), at(0.1), at(0.25), at(0.3), at(0.4)], [0, 1, 2, 3, 0]);
+        // a negative clock: the frame before the first is the last, and so on round
+        assert_eq!([at(-0.05), at(-0.15), at(-0.35), at(-0.45)], [3, 2, 0, 3]);
+    }
+
+    #[test]
+    fn moving_parts_and_bob_follow_the_clock_backwards() {
+        // curves loop, so a clock at -t reads the curve where one at loop - t does
+        let def = ObjectDef {
+            id: String::new(), of: String::new(), size: 1.0, w: 1, h: 1, count: 1, view: 1, pos: [0.0; 2], shadow_slice: 0, light_scale: 1, loop_secs: 2.0, fps: 1.0, rate: 2.0,
+            bob: Some(vec![0.0, 1.0, 2.0, 3.0, 0.0]), sway: 0.0, solid: None, parts: Vec::new(), paints: Vec::new(), radius: 1.0, top: 1,
+        };
+        assert!((def.curve(&def.bob, -0.5) - def.curve(&def.bob, 1.5)).abs() < 1e-5);
+        assert!((def.curve(&def.bob, anim_time(3.0, 0.0, -0.5)) - def.curve(&def.bob, 0.5)).abs() < 1e-5);
     }
 }
