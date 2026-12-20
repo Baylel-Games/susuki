@@ -216,9 +216,9 @@ fn fs_slab(in: SlabVarying) -> SlabTargets {
   let cell_lo = in.misc.xy;
   let cell_hi = in.misc.xy + vec2<i32>(in.rect.zw) - 1;
   var cell = clamp(vec2<i32>(floor(start.xy + dir.xy * h1)), cell_lo, cell_hi);
-  var step = vec2<i32>(0);
-  if (abs(dir.x) >= 1e-6) { step.x = select(1, -1, dir.x > 0.0); }
-  if (abs(dir.y) >= 1e-6) { step.y = select(1, -1, dir.y > 0.0); }
+  var stride = vec2<i32>(0);
+  if (abs(dir.x) >= 1e-6) { stride.x = select(1, -1, dir.x > 0.0); }
+  if (abs(dir.y) >= 1e-6) { stride.y = select(1, -1, dir.y > 0.0); }
   var h = h1;
   var texel = vec4<f32>(0.0);
   var found = false;
@@ -229,11 +229,11 @@ fn fs_slab(in: SlabVarying) -> SlabTargets {
     // the heights at which the line leaves this slice pixel sideways
     var hx = -2e9;
     var hy = -2e9;
-    if (step.x != 0) { hx = (f32(cell.x + max(step.x, 0)) - start.x) / dir.x; }
-    if (step.y != 0) { hy = (f32(cell.y + max(step.y, 0)) - start.y) / dir.y; }
+    if (stride.x != 0) { hx = (f32(cell.x + max(stride.x, 0)) - start.x) / dir.x; }
+    if (stride.y != 0) { hy = (f32(cell.y + max(stride.y, 0)) - start.y) / dir.y; }
     let next = max(hx, hy);
     if (next < h0) { break; }
-    if (hx >= hy) { cell.x += step.x; } else { cell.y += step.y; }
+    if (hx >= hy) { cell.x += stride.x; } else { cell.y += stride.y; }
     if (cell.x < cell_lo.x || cell.y < cell_lo.y || cell.x > cell_hi.x || cell.y > cell_hi.y) { break; }
     h = min(h, next);
   }

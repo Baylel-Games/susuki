@@ -912,6 +912,8 @@ struct Live<'a> {
     count: i32,
 }
 
+// Inlined into `emit`, as it was when that was its only caller: called, it costs a seventh more of the time to build the list.
+#[inline(always)]
 fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Options, out: &mut Vec<Instance>) {
     let paint = &def.paints[o.paint];
     let body = frame(&paint.frames, t, def.fps);

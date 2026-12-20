@@ -18,6 +18,7 @@ stacks [options]
 
   --scene NAME      see-through (default): half see-through objects in front of and behind solid ones, a row of
                     lanterns from solid to nearly gone, tinted ghosts, and a see-through character
+                    all-solid: the same scene with nothing see-through or tinted, to time what those cost
                     roll-ID, pitch-ID: the object ID thirteen times, tilted from 0 to 360 degrees in steps of 30
                     and resting on the ground, with an upright one behind and in front of each
                     tumble-ID: the same, turning about its middle in the air, rolled and pitched at once
@@ -189,10 +190,16 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
     let name = args.scene.as_deref().unwrap_or("see-through");
     let scene = match name.split_once('-') {
         _ if name == "see-through" => see_through(assets)?,
+        _ if name == "all-solid" => {
+            let mut scene = see_through(assets)?;
+            scene.objects.iter_mut().for_each(|o| (o.opacity, o.tint) = (1.0, [255; 3]));
+            scene.sprites.iter_mut().for_each(|s| s.tint[3] = 255);
+            scene
+        }
         Some((how @ ("roll" | "pitch" | "tumble" | "upright" | "nearly" | "solid"), id)) => strip(assets, id, how)?,
         Some(("fall", id)) => return fall(assets, id),
         Some(("speed", id)) => speeds(assets, id)?,
-        _ => return Err(format!("unknown scene {name}: there are see-through, roll-ID, pitch-ID, tumble-ID, fall-ID and speed-ID")),
+        _ => return Err(format!("unknown scene {name}: there are see-through, all-solid, roll-ID, pitch-ID, tumble-ID, fall-ID and speed-ID")),
     };
     Ok(Setup::new(on_grass(scene)))
 }
