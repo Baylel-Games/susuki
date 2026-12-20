@@ -322,7 +322,8 @@ pub trait Play {
     /// - text at scale 1 is `k` screen px to the font px. Give a whole number, or letters come out uneven:
     ///   `(window[1] / 360.0).floor().max(1.0)` keeps the UI about 360 px tall in any window;
     /// - `UiInput::pointer` is in the same UI px, anywhere in the window.
-    /// `--bench --shot` shows such a UI as a window `--shot-scale` screen px to the picture px would.
+    /// `--bench --shot` shows such a UI as a window `--shot-scale` screen px to the picture px would. `--video`, and
+    /// `--shot` in a window, save the picture alone, without it.
     fn hud_scale(&self, _window: [f32; 2], _picture_scale: f32) -> Option<f32> {
         None
     }
@@ -350,7 +351,8 @@ pub trait Play {
     }
     /// The frame, after the scene has put its objects and sprites in it and before it is drawn: add instances and
     /// sprites that are in no `Scene`, take some out, sort them, or change what the shaders are told (a game's
-    /// own light shader reads its numbers from `Globals`). Called every frame, also while paused.
+    /// own light shader reads its numbers from `Globals`). Called for every frame that is drawn, also while paused; a
+    /// frame the window cannot show (its surface was lost) is not drawn.
     fn frame(&mut self, _frame: &mut Frame) {}
     /// The game draws a pass of its own into the frame: `pass` is then called.
     fn has_pass(&self) -> bool {
@@ -641,7 +643,7 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         if let Some(play) = &mut play {
             // a UI at the window's resolution is drawn as a window --shot-scale screen px to the px would show it
             let zoom = args.shot_scale.max(1) as f32;
-            hud = play.hud_scale([cam.view[0] * zoom, cam.view[1] * zoom], zoom).filter(|k| *k > 0.0);
+            hud = play.hud_scale([cam.view[0] * zoom, cam.view[1] * zoom], zoom).filter(|k| k.is_finite() && *k > 0.0);
             match hud {
                 Some(k) => ui.clear_screen([cam.view[0] * zoom, cam.view[1] * zoom], k, [0.0, 0.0, cam.view[0] * zoom, cam.view[1] * zoom], zoom),
                 None => ui.clear(cam.view),
@@ -670,6 +672,9 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
         if let (Some(path), true) = (&args.shot, args.shot_frame == Some(n + 1)) {
             shot(path, &mut renderer, hud.is_some(), args.shot_scale)?;
             println!("saved {} (frame {})", path.display(), n + 1);
+        }
+        if n == 0 && film.is_some() && hud.is_some() {
+            println!("note: --video films the picture alone, without the UI this game draws at the window's resolution (Play::hud_scale). --shot shows it.");
         }
         if let Some(film) = &mut film {
             film.add(&renderer.read_picture(), beside)?;
@@ -1127,7 +1132,7 @@ impl Demo {
         // the game's UI, over the picture; the mouse is given in the picture's px
         if let Some(play) = &mut self.play {
             let window = [self.config.width as f32, self.config.height as f32];
-            let hud = play.hud_scale(window, scale).filter(|k| *k > 0.0);
+            let hud = play.hud_scale(window, scale).filter(|k| k.is_finite() && *k > 0.0);
             if let Some(k) = hud {
                 // a UI at the window's resolution: it covers the whole window, and the mouse is given in its px
                 ui_in.pointer = self.cursor.map(|c| [c[0] / k, c[1] / k]);

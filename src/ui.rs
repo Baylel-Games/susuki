@@ -278,13 +278,16 @@ impl Ui {
     /// straight up). Nothing is drawn if `to` is not more than `from`; a whole turn or more is the whole ring.
     pub fn arc(&mut self, cx: f32, cy: f32, r: f32, thick: f32, from: f32, to: f32, colour: Colour) {
         let sweep = to - from;
-        if r <= 0.0 || thick <= 0.0 || sweep <= 0.0 || sweep.is_nan() {
+        // (a middle or a radius that is no number draws nothing)
+        if r <= 0.0 || thick <= 0.0 || sweep <= 0.0 || sweep.is_nan() || !(cx + cy + r).is_finite() {
             return;
         }
         let k = self.grain();
         let (cx, cy) = self.hub(cx, cy);
         let (outer, inner) = (r * r, if thick < r { (r - thick) * (r - thick) } else { -1.0 });
         // the directions the part begins and ends at, on a screen whose y goes down
+        // (of angles within one turn, so that a part ending at a whole turn ends just where one beginning at 0 begins)
+        let (from, to) = (from.rem_euclid(TURN), to.rem_euclid(TURN));
         let ((ax, ay), (bx, by)) = ((from.sin(), -from.cos()), (to.sin(), -to.cos()));
         let whole = sweep >= TURN;
         self.rows(cy - r, cy + r, colour, |y, right, runs| {
@@ -299,7 +302,7 @@ impl Ui {
                     return (0, 0);
                 }
                 let half = (rr - dy * dy).sqrt();
-                let (mut a, mut b) = ((((cx - half) * k - 0.5).ceil() as i32).clamp(0, right), (((cx + half) * k - 0.5).floor() as i32 + 1).clamp(0, right));
+                let (mut a, mut b) = ((((cx - half) * k - 0.5).ceil() as i32).clamp(0, right), (((cx + half) * k - 0.5).floor() as i32).saturating_add(1).clamp(0, right));
                 // the root is rounded: the test every px would be given has the last word
                 while a < b && off(a) > rr { a += 1; }
                 while a > 0 && off(a - 1) <= rr { a -= 1; }
@@ -319,7 +322,9 @@ impl Ui {
                 for col in a.max(0)..=b {
                     let dx = (col as f32 + 0.5) / k - cx;
                     let (after, before) = (ax * dy - ay * dx, dx * by - dy * bx);
-                    let on = col < b && if sweep <= TURN * 0.5 { after >= 0.0 && before >= 0.0 } else { !(after < 0.0 && before < 0.0) };
+                    // a px just on the end belongs to the part that begins there, so parts side by side share no px;
+                    // the px in the very middle is in every part
+                    let on = col < b && (if sweep <= TURN * 0.5 { after >= 0.0 && before > 0.0 } else { after >= 0.0 || before > 0.0 } || (dx == 0.0 && dy == 0.0));
                     match (on, start) {
                         (true, None) => start = Some(col),
                         (false, Some(s)) => {
@@ -345,20 +350,34 @@ impl Ui {
             let colour = self.seen(colour);
             // always from the same end, so a line is the same px whichever way round it is given
             let (a, b) = if (a[0], a[1]) <= (b[0], b[1]) { (a, b) } else { (b, a) };
-            let [ax, ay, bx, by] = [a[0], a[1], b[0], b[1]].map(|v| (v * k).floor() as i32);
-            let n = (bx - ax).abs().max((by - ay).abs());
-            let at = |i: i32| if n == 0 { (ax, ay) } else { (ax + ((bx - ax) * i * 2 + n * (bx - ax).signum()) / (2 * n), ay + ((by - ay) * i * 2 + n * (by - ay).signum()) / (2 * n)) };
+            // whole screen px, in numbers wide enough that a line to somewhere far outside the UI is still counted right
+            let [ax, ay, bx, by] = [a[0], a[1], b[0], b[1]].map(|v| (v * k).floor().clamp(-1e9, 1e9) as i64);
+            let (dx, dy) = (bx - ax, by - ay);
+            let (n, flat) = (dx.abs().max(dy.abs()), dx.abs() >= dy.abs());
+            let at = |i: i64| if n == 0 { (ax, ay) } else { (ax + (dx * i * 2 + n * dx.signum()) / (2 * n), ay + (dy * i * 2 + n * dy.signum()) / (2 * n)) };
+            // a UI that was never given a size has no edge
+            let edge = |n: usize| if self.size[n] > 0.0 { (self.size[n] * k).ceil() as i64 } else { 1_000_000 };
+            // only the steps that are inside the UI along the line's long side are walked: there it moves one px a step
+            let (from, step, end) = if flat { (ax, dx.signum(), edge(0)) } else { (ay, dy.signum(), edge(1)) };
+            let (mut i, last_step) = match step {
+                1 => ((-from).max(0), n.min(end - 1 - from)),
+                -1 => ((from - (end - 1)).max(0), n.min(from)),
+                _ => (0, if (0..end).contains(&from) { 0 } else { -1 }),
+            };
             // px in a row (or a column) one after the other are one quad
-            let (mut i, flat) = (0, (bx - ax).abs() >= (by - ay).abs());
-            while i <= n {
+            while i <= last_step {
                 let (first, mut last) = (at(i), at(i));
-                while i < n && (if flat { at(i + 1).1 == first.1 } else { at(i + 1).0 == first.0 }) {
+                while i < last_step && (if flat { at(i + 1).1 == first.1 } else { at(i + 1).0 == first.0 }) {
                     i += 1;
                     last = at(i);
                 }
                 i += 1;
                 let (x, y) = (first.0.min(last.0), first.1.min(last.1));
                 let (w, h) = ((first.0 - last.0).abs() + 1, (first.1 - last.1).abs() + 1);
+                // and nothing beside the UI on its short side
+                if x < 0 || y < 0 || x + w > edge(0) || y + h > edge(1) {
+                    continue;
+                }
                 self.quads.push(UiQuad { rect: [x as f32 / k, y as f32 / k, w as f32 / k, h as f32 / k], uv: [0.0; 4], colour });
             }
             return;
@@ -383,13 +402,14 @@ impl Ui {
         }
         self.rows(y + cut[1], y + h - cut[3], colour, |py, _, runs| {
             // every row of px is pushed a whole number of px, so the steps of the two sides are the same
-            let push = (lean * (y + h - py) / h * k).floor();
-            runs.push((((x + cut[0]) * k).round() as i32 + push as i32, ((x + w - cut[2]) * k).round() as i32 + push as i32));
+            // (toward the bottom edge's place, so that a lean to the left is the mirror of one to the right)
+            let push = (lean * (y + h - py) / h * k).trunc() as i32;
+            runs.push(((((x + cut[0]) * k).round() as i32).saturating_add(push), (((x + w - cut[2]) * k).round() as i32).saturating_add(push)));
         });
     }
 
     /// A slanted rectangle: x, y, w, h with its top edge pushed `lean` px to the right of its bottom edge (to the
-    /// left if `lean` is negative). The bottom left corner stays at x, y + h.
+    /// left if `lean` is negative, as the mirror picture). The bottom left corner stays at x, y + h.
     pub fn slant(&mut self, x: f32, y: f32, w: f32, h: f32, lean: f32, colour: Colour) {
         self.sheared([x, y, w, h], lean, [0.0; 4], colour);
     }
@@ -838,7 +858,10 @@ mod tests {
         let mut left = ui(1.0);
         left.slant(20.0, 30.0, 40.0, 8.0, -8.0, WHITE);
         let on: Vec<usize> = (0..100).filter(|&x| painted(&left, 100, 100)[30 * 100 + x] > 0).collect();
-        assert_eq!((on.len(), on[0]), (40, 12));
+        assert_eq!((on.len(), on[0]), (40, 13));
+        // the mirror picture of the lean to the right: its bottom row has not moved either
+        let on: Vec<usize> = (0..100).filter(|&x| painted(&left, 100, 100)[37 * 100 + x] > 0).collect();
+        assert_eq!((on.len(), on[0]), (40, 20));
         let mut flat = ui(1.0);
         flat.slant(20.0, 30.0, 40.0, 8.0, 0.0, WHITE);
         assert_eq!(flat.quads.len(), 1);
@@ -906,6 +929,56 @@ mod tests {
         u.disc(0.0, 0.0, 5000.0, WHITE);
         assert_eq!(count(&painted(&u, 100, 100)), 10_000);
         assert_eq!(u.quads.len(), 1);
+    }
+
+    #[test]
+    fn shapes_given_far_or_broken_numbers_stay_inside_the_ui_and_do_not_panic() {
+        // a thin line to a place far outside is the same px inside as far as it goes, and nothing outside
+        let mut u = ui(1.0);
+        u.line([10.0, 10.0], [50_000.0, 30_000.0], 1.0, WHITE);
+        let px = painted(&u, 100, 100);
+        assert_eq!(count(&px), 90);
+        assert!(u.quads.iter().all(|q| q.rect[0] >= 0.0 && q.rect[1] >= 0.0 && q.rect[0] + q.rect[2] <= 100.0 && q.rect[1] + q.rect[3] <= 100.0));
+        assert_eq!((px[10 * 100 + 10], px[63 * 100 + 99]), (1, 1));
+        for (a, b) in [([-500.0, 50.0], [700.0, 50.0]), ([50.0, 900.0], [50.0, -900.0]), ([-40.0, -40.0], [3e9, 3e9])] {
+            let mut u = ui(1.0);
+            u.line(a, b, 1.0, WHITE);
+            assert_eq!(count(&painted(&u, 100, 100)), 100, "{a:?} to {b:?}");
+        }
+        // wholly outside: nothing
+        let mut u = ui(1.0);
+        u.line([-50.0, -5.0], [500.0, -5.0], 1.0, WHITE);
+        u.line([120.0, 10.0], [120.0, 90.0], 1.0, WHITE);
+        u.line([300.0, 300.0], [300.0, 300.0], 1.0, WHITE);
+        assert!(u.quads.is_empty());
+        // numbers that are none draw nothing, or something inside the UI, and never panic
+        let mut u = ui(1.0);
+        u.line([10.0, 10.0], [f32::NAN, 5.0], 1.0, WHITE);
+        u.line([10.0, 10.0], [f32::INFINITY, 5.0], 3.0, WHITE);
+        u.arc(f32::NAN, 5.0, 10.0, 2.0, 0.0, 1.0, WHITE);
+        u.disc(50.0, 50.0, f32::INFINITY, WHITE);
+        u.disc(50.0, f32::NAN, 10.0, WHITE);
+        u.slant(10.0, 10.0, 20.0, 5.0, f32::NAN, WHITE);
+        u.slant(10.0, 10.0, 20.0, 5.0, 1e30, WHITE);
+        u.slant(10.0, 10.0, 20.0, 5.0, -1e30, WHITE);
+        painted(&u, 100, 100);
+    }
+
+    #[test]
+    fn parts_of_a_circle_side_by_side_share_no_px() {
+        // the middle on a corner of four px, and on the middle of one, where px lie just on the ends of the parts
+        for (c, r) in [(50.0f32, 20.0f32), (50.5, 20.5)] {
+            let (mut parts, mut whole) = (ui(1.0), ui(1.0));
+            for n in 0..8 {
+                parts.pie(c, c, r, TURN * n as f32 / 8.0, TURN * (n + 1) as f32 / 8.0, WHITE);
+            }
+            whole.disc(c, c, r, WHITE);
+            let (px, all) = (painted(&parts, 100, 100), painted(&whole, 100, 100));
+            // every px of the disc once; only the one in the very middle is in every part
+            let twice = (0..10_000).filter(|&i| px[i] > 1).count();
+            assert_eq!(twice, if c.fract() == 0.0 { 0 } else { 1 }, "middle at {c}");
+            assert!((0..10_000).all(|i| (px[i] > 0) == (all[i] > 0)), "middle at {c}");
+        }
     }
 
     #[test]
