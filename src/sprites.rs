@@ -1,6 +1,6 @@
 //! Flat sprites: characters and effects drawn as upright pictures instead of stacks of slices.
 //!
-//! `load` reads `<dir>/sprites.json` and the sheets it names and packs the sheets side by side into one atlas
+//! `load` reads `<dir>/sprites.json` and the sheets it names and packs the sheets into one atlas
 //! (kept apart from the slice atlas: these pixels have real alpha). A sheet is a grid of equal cells; an animation
 //! is `dirs` rows of `frames` cells. `write_placeholders` draws stand-in sheets in code, so the engine can be
 //! tried before there is any art.
@@ -14,6 +14,9 @@ const MAX_ATLAS_W: u32 = 4096;
 
 #[derive(Deserialize)]
 struct SpritesJson {
+    /// Optional: ids of an earlier folder's sheets that this folder's sheets of the same id take the place of.
+    #[serde(default)]
+    replace: Vec<String>,
     sheets: Vec<SheetJson>,
 }
 
@@ -152,61 +155,76 @@ impl SpriteSet {
 /// Loads `<dir>/sprites.json`. A sheet's `file` is looked for beside `dir` first (the contract writes
 /// `"sprites/x.png"`, relative to the assets folder), then inside `dir` by its bare name.
 pub fn load(dir: &Path) -> Result<SpriteSet, String> {
-    let path = dir.join("sprites.json");
-    let text = crate::files::read_text(&path)?;
-    let json: SpritesJson = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut pictures = Vec::new();
-    for s in &json.sheets {
-        let beside = dir.parent().unwrap_or(Path::new("")).join(&s.file);
-        let inside = dir.join(Path::new(&s.file).file_name().unwrap_or_default());
-        let (px, w, h) = read_png(if crate::files::is_file(&beside) { &beside } else { &inside })?;
-        let bad = |why: String| Err(format!("sprite sheet {}: {why}", s.id));
-        if s.frame_w == 0 || s.frame_h == 0 || s.frame_w > 1024 || s.frame_h > 1024 {
-            return bad(format!("cells of {} x {} px", s.frame_w, s.frame_h));
-        }
-        if w > MAX_ATLAS_W || h > 16384 {
-            return bad(format!("{w} x {h} px is too big"));
-        }
-        if s.anims.is_empty() {
-            return bad("no anims".to_string());
-        }
-        for (name, a) in &s.anims {
-            if a.frames == 0 || a.dirs == 0 || !(a.fps > 0.0) {
-                return bad(format!("anim {name} needs frames, dirs and fps above 0"));
-            }
-            if a.frames * s.frame_w > w || (a.row + a.dirs) * s.frame_h > h {
-                return bad(format!("anim {name} needs {} x {} px, the picture is {w} x {h}", a.frames * s.frame_w, (a.row + a.dirs) * s.frame_h));
-            }
-        }
-        pictures.push((px, w, h));
+    load_packs(&[dir])
+}
+
+/// Loads the sheets of several sprite folders as one set: those of the first, then those of the second, and so on,
+/// so a sheet of an earlier folder keeps its index. A sheet id that is in two folders is an error unless the later
+/// folder's sprites.json names it in `"replace": ["id"]`: then its sheet takes the earlier one's place, at the same
+/// index. No folder at all gives `SpriteSet::empty`.
+pub fn load_packs(dirs: &[&Path]) -> Result<SpriteSet, String> {
+    if dirs.is_empty() {
+        return Ok(SpriteSet::empty());
     }
-    // sheets go side by side, a new row of sheets when the atlas is as wide as it may get
-    let total: u32 = pictures.iter().map(|p| p.1).sum();
+    // every sheet with its picture and the folder it came from
+    let mut all: Vec<(SheetJson, (Vec<u8>, u32, u32), usize)> = Vec::new();
+    for (n, dir) in dirs.iter().enumerate() {
+        let path = dir.join("sprites.json");
+        let text = crate::files::read_text(&path)?;
+        let json: SpritesJson = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let before = all.len();
+        for s in json.sheets {
+            let beside = dir.parent().unwrap_or(Path::new("")).join(&s.file);
+            let inside = dir.join(Path::new(&s.file).file_name().unwrap_or_default());
+            let (px, w, h) = read_png(if crate::files::is_file(&beside) { &beside } else { &inside })?;
+            let bad = |why: String| Err(format!("sprite sheet {}: {why}", s.id));
+            if s.frame_w == 0 || s.frame_h == 0 || s.frame_w > 1024 || s.frame_h > 1024 {
+                return bad(format!("cells of {} x {} px", s.frame_w, s.frame_h));
+            }
+            if w > MAX_ATLAS_W || h > 16384 {
+                return bad(format!("{w} x {h} px is too big"));
+            }
+            if s.anims.is_empty() {
+                return bad("no anims".to_string());
+            }
+            for (name, a) in &s.anims {
+                if a.frames == 0 || a.dirs == 0 || !(a.fps > 0.0) {
+                    return bad(format!("anim {name} needs frames, dirs and fps above 0"));
+                }
+                if a.frames * s.frame_w > w || (a.row + a.dirs) * s.frame_h > h {
+                    return bad(format!("anim {name} needs {} x {} px, the picture is {w} x {h}", a.frames * s.frame_w, (a.row + a.dirs) * s.frame_h));
+                }
+            }
+            match all[..before].iter().position(|e| e.0.id == s.id) {
+                Some(old) if json.replace.contains(&s.id) => all[old] = (s, (px, w, h), n),
+                Some(old) => {
+                    return bad(format!(
+                        "it is in both {} and {}: an id may be in one folder only. Give the later one a new id, or name it in \"replace\" in the later sprites.json if it is meant to be drawn instead of the first",
+                        dirs[all[old].2].display(),
+                        dir.display()
+                    ))
+                }
+                None => all.push((s, (px, w, h), n)),
+            }
+        }
+    }
+    // as wide as all the sheets side by side, but never wider than the atlas may get: then they stack up
+    let total: u32 = all.iter().map(|s| s.1 .1).sum();
     let atlas_w = total.clamp(1, MAX_ATLAS_W);
-    let (mut x, mut y, mut row) = (0, 0, 0);
-    let mut places = Vec::new();
-    for &(_, w, h) in &pictures {
-        if x + w > atlas_w {
-            (x, y, row) = (0, y + row, 0);
-        }
-        places.push([x, y]);
-        x += w;
-        row = row.max(h);
-    }
-    let atlas_h = (y + row).max(1);
+    let (places, used) = crate::assets::pack(&all.iter().map(|s| [s.1 .1, s.1 .2]).collect::<Vec<_>>(), atlas_w)?;
+    let atlas_h = used.max(1);
     let mut atlas = vec![0u8; (atlas_w * atlas_h * 4) as usize];
-    for ((px, w, h), at) in pictures.iter().zip(&places) {
+    for ((_, (px, w, h), _), at) in all.iter().zip(&places) {
         for line in 0..*h {
             let from = (line * w * 4) as usize;
             let to = (((at[1] + line) * atlas_w + at[0]) * 4) as usize;
             atlas[to..to + (*w * 4) as usize].copy_from_slice(&px[from..from + (*w * 4) as usize]);
         }
     }
-    let sheets = json
-        .sheets
+    let sheets = all
         .into_iter()
         .zip(places)
-        .map(|(s, at)| {
+        .map(|((s, _, _), at)| {
             let effect = s.additive || s.glow;
             SpriteSheet {
                 shadow: s.shadow.unwrap_or(if effect { 0.0 } else { (s.height * 0.27).max(3.0) }).clamp(0.0, 64.0),
