@@ -122,7 +122,7 @@ pub struct Globals {
     /// The ground's tile layer, which `Renderer::draw` fills in from the map given to `Renderer::set_tiles`: the
     /// map's corner x, y in the world, px along a tile (0: no tiles), tiles in a row of the sheet.
     pub tiles: [f32; 4],
-    /// The same: cells across and down the map, unused.
+    /// The same: cells across and down the map, tiles on the sheet, unused.
     pub tiles2: [f32; 4],
     /// Shadows on the ground: px either side of a shadow's edge that are dithered (0: a hard edge), unused.
     pub shadow: [f32; 4],

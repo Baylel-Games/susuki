@@ -28,7 +28,7 @@ struct Globals {
   water: vec4<f32>,       // a stream: the y it runs along, its swing, the length of a swing, half its width (0: none)
   weather: vec4<f32>,     // rain 0..1, fog 0..1, dither pattern 0 noise / 2 coarse / 4 fine, steps in a light
   tiles: vec4<f32>,       // the ground's tile layer: the map's corner x, y in the world, px along a tile (0: none), tiles in a row of the sheet
-  tiles2: vec4<f32>,      // cells across and down the map
+  tiles2: vec4<f32>,      // cells across and down the map, tiles on the sheet
   shadow: vec4<f32>,      // px either side of a ground shadow's edge that are dithered (0: a hard edge)
 }
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -263,7 +263,7 @@ fn tiles_over(base: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
   if (c.x >= i32(g.tiles2.x) || c.y >= i32(g.tiles2.y)) { return base; }
   let cell = textureLoad(tile_map, c, 0).r;
   let number = i32(cell & 0xFFFu);
-  if (number == 0) { return base; }
+  if (number == 0 || number > i32(g.tiles2.z)) { return base; }      // empty, or a tile the sheet does not have
   let l = w - c * size;
   let n = size - 1;
   var s = l;

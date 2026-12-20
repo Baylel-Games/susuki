@@ -259,7 +259,7 @@ impl TileMap {
 
     /// What `Globals::tiles` and `tiles2` tell the shader about this map.
     pub(crate) fn params(&self) -> [[f32; 4]; 2] {
-        [[self.origin[0], self.origin[1], self.sheet.tile as f32, self.sheet.columns() as f32], [self.cols as f32, self.rows as f32, 0.0, 0.0]]
+        [[self.origin[0], self.origin[1], self.sheet.tile as f32, self.sheet.columns() as f32], [self.cols as f32, self.rows as f32, self.sheet.count() as f32, 0.0]]
     }
 }
 
@@ -304,7 +304,7 @@ impl TileLayer {
         for (r, row) in self.rows.iter().enumerate() {
             for (c, &cell) in row.iter().enumerate() {
                 let tile = Tile(cell);
-                if tile.number() as u32 > map.sheet.count() || (tile.is_none() && cell != 0) {
+                if tile.number() as u32 > map.sheet.count() || (tile.is_none() && cell != 0) || cell >= 2 * Tile::MIRROR {
                     return Err(format!("the tile map's row {r}, column {c} is {cell}: {} has tiles 1 to {}", self.sheet, map.sheet.count()));
                 }
                 map.set(c as u32, r as u32, tile);
@@ -322,9 +322,11 @@ pub(crate) struct TileGpu {
     pub bind: wgpu::BindGroup,
     /// `Globals::tiles` and `tiles2` for what is bound now.
     pub params: [[f32; 4]; 2],
-    /// The map's stamp and the sheet's id that are on the GPU now; 0 for none.
+    /// The map's stamp and the sheet's id that were asked for last; 0 for none.
     held: (u64, u64),
+    /// The sheet on the GPU now and its id; 0 for the one empty pixel.
     sheet: wgpu::TextureView,
+    sheet_id: u64,
 }
 
 impl TileGpu {
@@ -339,10 +341,21 @@ impl TileGpu {
             label: Some("tiles"),
             entries: &[entry(0, wgpu::TextureSampleType::Uint), entry(1, wgpu::TextureSampleType::Float { filterable: false })],
         });
-        let cells = Self::texture(device, queue, "tile map", wgpu::TextureFormat::R16Uint, [1, 1], &[0, 0]);
-        let sheet = Self::texture(device, queue, "tile sheet", wgpu::TextureFormat::Rgba8Unorm, [1, 1], &[0; 4]);
+        let (cells, sheet) = Self::nothing(device, queue);
         let bind = Self::bind(device, &layout, &cells, &sheet);
-        TileGpu { layout, bind, params: [[0.0; 4]; 2], held: (0, 0), sheet }
+        TileGpu { layout, bind, params: [[0.0; 4]; 2], held: (0, 0), sheet, sheet_id: 0 }
+    }
+
+    /// A map and a sheet of one empty pixel each, for when there are no tiles.
+    fn nothing(device: &wgpu::Device, queue: &wgpu::Queue) -> (wgpu::TextureView, wgpu::TextureView) {
+        (Self::texture(device, queue, "tile map", wgpu::TextureFormat::R16Uint, [1, 1], &[0, 0]), Self::texture(device, queue, "tile sheet", wgpu::TextureFormat::Rgba8Unorm, [1, 1], &[0; 4]))
+    }
+
+    /// Lets go of the map and sheet: no tiles are drawn.
+    fn clear(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let (cells, sheet) = Self::nothing(device, queue);
+        self.bind = Self::bind(device, &self.layout, &cells, &sheet);
+        (self.sheet, self.sheet_id, self.params) = (sheet, 0, [[0.0; 4]; 2]);
     }
 
     fn texture(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, format: wgpu::TextureFormat, size: [u32; 2], data: &[u8]) -> wgpu::TextureView {
@@ -384,18 +397,19 @@ impl TileGpu {
             return Ok(());
         }
         // also after a refusal, so that the reason is given once and not every frame
-        let had = std::mem::replace(&mut self.held, want);
+        self.held = want;
         let Some(map) = map else {
-            *self = TileGpu::new(device, queue);
+            self.clear(device, queue);
             return Ok(());
         };
         let [w, h] = map.sheet.size;
         if map.cols > max_size || map.rows > max_size || w > max_size || h > max_size {
-            *self = TileGpu { held: want, ..TileGpu::new(device, queue) };
+            self.clear(device, queue);
             return Err(format!("a tile map of {} x {} cells on a sheet of {w} x {h} px: this adapter allows {max_size} either way", map.cols, map.rows));
         }
-        if had.1 != want.1 {
+        if self.sheet_id != map.sheet.id {
             self.sheet = Self::texture(device, queue, "tile sheet", wgpu::TextureFormat::Rgba8Unorm, map.sheet.size, &map.sheet.rgba);
+            self.sheet_id = map.sheet.id;
         }
         let cells = Self::texture(device, queue, "tile map", wgpu::TextureFormat::R16Uint, [map.cols, map.rows], bytemuck::cast_slice(&map.cells));
         self.bind = Self::bind(device, &self.layout, &cells, &self.sheet);
@@ -524,7 +538,8 @@ mod tests {
         // tile 3 is not on a sheet of two; nor is a turn of nothing a cell
         let bad = TileLayer { rows: vec![vec![3]], ..layer.clone() };
         assert!(bad.map_on(sheet()).err().unwrap().contains("row 0, column 0 is 3"));
-        assert!(TileLayer { rows: vec![vec![4096]], ..layer }.map_on(sheet()).is_err());
+        assert!(TileLayer { rows: vec![vec![4096]], ..layer.clone() }.map_on(sheet()).is_err());
+        assert!(TileLayer { rows: vec![vec![32769]], ..layer }.map_on(sheet()).is_err());
     }
 
     /// The demo level (tools/make-tiles.js) names a sheet that is there and cells the sheet has; a level without
@@ -592,6 +607,21 @@ mod tests {
             }
             assert_eq!(painted, if with { 8 * 16 + 2 } else { 0 });
         }
+        // A map that is refused (here: the adapter is said to take 4 px textures) draws no tiles. When it is taken
+        // after all, the sheet is on the GPU again; and a cell naming a tile the sheet does not have shows the ground.
+        let picture = |renderer: &mut crate::render::Renderer, scene: &Scene| {
+            renderer.draw(&crate::app::globals(&assets, scene, &cam, false, false), &[], &[], &[], None);
+            let got = renderer.read_picture();
+            (0..48 * 32).filter(|n| got[n * 4..n * 4 + 3] != bg).count()
+        };
+        let real = std::mem::replace(&mut renderer.max_size, 4);
+        assert!(renderer.set_tiles(scene.tiles.as_ref()).is_err());
+        assert!(renderer.set_tiles(scene.tiles.as_ref()).is_ok(), "the reason is given once");
+        assert_eq!(picture(&mut renderer, &scene), 0);
+        renderer.max_size = real;
+        scene.tiles.as_mut().unwrap().set(8, 1, Tile::new(3));
+        renderer.set_tiles(scene.tiles.as_ref()).unwrap();
+        assert_eq!(picture(&mut renderer, &scene), 8 * 16 + 2);
     }
 
     /// Needs a GPU: `cargo test --release -- --ignored shadow`. Something flies over a floor of painted lines.
