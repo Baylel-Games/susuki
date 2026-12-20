@@ -13,9 +13,10 @@ use crate::assets::{Assets, ATLAS_W};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-const COLOUR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const INFO: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Uint;
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// The formats of what a frame is drawn into, for a game that draws a pass of its own (`Renderer::draw_with`).
+pub const COLOUR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub const INFO: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Uint;
+pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const LAMPS: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
 
 /// Lifts are divided by this to make a depth, so nothing may be raised further than this many px.
@@ -119,6 +120,36 @@ pub struct Globals {
     pub water: [f32; 4],
     /// Rain 0..1, fog 0..1, the dither pattern's size (0: noise), steps of brightness in a light.
     pub weather: [f32; 4],
+}
+
+/// When in a frame a game's own pass is asked for (`Renderer::draw_with`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Stage {
+    /// After the objects and solid sprites, before the light: what is drawn into `colour`, `info` and `depth` now
+    /// is lit, outlined and shadowed like the engine's own things.
+    Scene,
+    /// After the light and the effects, before the UI: what is drawn into `picture` now is seen as it is drawn.
+    /// `depth` still holds the scene's, to test against.
+    Picture,
+}
+
+/// What a game's own pass may draw into. Begin a render pass with `LoadOp::Load` and `StoreOp::Store` on what
+/// you use, or the engine's work is lost.
+pub struct Views<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    /// The low-res picture's width and height.
+    pub size: (u32, u32),
+    /// Every object pixel's own colour, before light (`COLOUR`).
+    pub colour: &'a wgpu::TextureView,
+    /// Height and flags of every pixel, as `shaders/slices.wgsl` describes them (`INFO`): red is the height above
+    /// the ground plus one, green 16 for an object's pixel, and 0, 0 is bare ground, which the light pass paints.
+    pub info: &'a wgpu::TextureView,
+    /// The depth the engine tests with (`DEPTH`): greater is nearer, 0 is the bare ground, and an object's slice has
+    /// what `Instance::ltd[2]` says.
+    pub depth: &'a wgpu::TextureView,
+    /// The finished picture (`COLOUR`). Only at `Stage::Picture` is there anything in it.
+    pub picture: &'a wgpu::TextureView,
 }
 
 /// The passes `Renderer::pass_times` reports, in order.
@@ -803,6 +834,24 @@ impl Renderer {
     pub fn draw(
         &mut self, globals: &Globals, instances: &[Instance], sprites: &[SpriteInstance], effects: &[SpriteInstance], window: Option<(&wgpu::TextureView, bool)>,
     ) {
+        self.draw_frame(globals, instances, sprites, effects, window, None);
+    }
+
+    /// `draw` for a game that draws something of its own into the frame, with its own pipelines: `own` is called
+    /// twice, at `Stage::Scene` and at `Stage::Picture`, with the frame's command encoder and the engine's colour,
+    /// info, depth and picture to begin a render pass on. The depth is then kept for the whole frame, which costs a
+    /// little: use `draw` when there is nothing to add.
+    pub fn draw_with(
+        &mut self, globals: &Globals, instances: &[Instance], sprites: &[SpriteInstance], effects: &[SpriteInstance], window: Option<(&wgpu::TextureView, bool)>,
+        own: &mut dyn FnMut(Stage, &mut wgpu::CommandEncoder, &Views),
+    ) {
+        self.draw_frame(globals, instances, sprites, effects, window, Some(own));
+    }
+
+    fn draw_frame(
+        &mut self, globals: &Globals, instances: &[Instance], sprites: &[SpriteInstance], effects: &[SpriteInstance], window: Option<(&wgpu::TextureView, bool)>,
+        mut own: Option<&mut dyn FnMut(Stage, &mut wgpu::CommandEncoder, &Views)>,
+    ) {
         self.fx_drawn = !effects.is_empty();
         // The dither pattern moves with the ground. How far that went is added up move by move, so that a camera that
         // turns does so about the middle of the picture and not about a corner of the world far away.
@@ -829,6 +878,7 @@ impl Renderer {
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let t = &self.targets;
+        let views = Views { device: &self.device, queue: &self.queue, size: t.size, colour: &t.colour, info: &t.info, depth: &t.depth, picture: &t.picture_view };
         {
             let clear = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -840,7 +890,7 @@ impl Renderer {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &t.depth,
                     // the depth is kept only when an effects pass is coming to test against it
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: if effects.is_empty() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } }),
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: if effects.is_empty() && own.is_none() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: stamps(&self.timing, 0),
@@ -860,6 +910,9 @@ impl Renderer {
                 pass.draw(0..4, 0..sprites.len() as u32);
             }
         }
+        if let Some(own) = &mut own {
+            own(Stage::Scene, &mut encoder, &views);
+        }
         if !effects.is_empty() {
             let clear = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -870,7 +923,7 @@ impl Renderer {
                 ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &t.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }),
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: if own.is_none() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: stamps(&self.timing, 4),
@@ -891,6 +944,9 @@ impl Renderer {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bind, &[]);
             pass.draw(0..3, 0..1);
+        }
+        if let Some(own) = &mut own {
+            own(Stage::Picture, &mut encoder, &views);
         }
         if self.ui.4 > 0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
