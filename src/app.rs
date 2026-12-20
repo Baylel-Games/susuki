@@ -123,7 +123,10 @@ pub struct Args {
     pub shot: Option<PathBuf>,
     pub shot_frame: Option<usize>,
     pub script: bool,
+    /// The game's assets folder: `--assets DIR`, or the one the program names.
     pub assets: PathBuf,
+    /// Packs loaded before `assets`, in this order: empty unless the program started with `main_with`.
+    pub shared: Vec<PathBuf>,
     /// `--level FILE` and `--save-level FILE`: what they mean is the program's business.
     pub level: Option<PathBuf>,
     pub save_level: Option<PathBuf>,
@@ -158,6 +161,13 @@ pub fn parse(list: impl Iterator<Item = String>, help: &str) -> Result<Args, Str
 
 /// The same for a game whose assets are in `dir` unless `--assets` says otherwise.
 pub fn parse_in(dir: &str, list: impl Iterator<Item = String>, help: &str) -> Result<Args, String> {
+    parse_with(&[dir], list, help)
+}
+
+/// The same for a game that loads several packs (`main_with`): the last of `dirs` is the game's own folder, the one
+/// `--assets` replaces; those before it end up in `Args::shared`.
+pub fn parse_with(dirs: &[&str], list: impl Iterator<Item = String>, help: &str) -> Result<Args, String> {
+    let (dir, shared) = dirs.split_last().ok_or("no assets folder was named")?;
     let mut a = Args {
         bench: false,
         compare: false,
@@ -192,6 +202,7 @@ pub fn parse_in(dir: &str, list: impl Iterator<Item = String>, help: &str) -> Re
         shot_frame: None,
         script: false,
         assets: PathBuf::from(dir),
+        shared: shared.iter().map(PathBuf::from).collect(),
         level: None,
         save_level: None,
         pack: None,
@@ -719,7 +730,7 @@ fn compare(args: &Args, assets: &Assets) -> Result<(), String> {
             renderer.draw(&globals(assets, &scene, &cam, true, true), &instances, &[], &[], None);
             let got = renderer.read_picture();
             render::write_png(&PathBuf::from(format!("out/{}-{n}.png", def.id)), &got, v, v)?;
-            let (want, rw, rh) = assets::read_png(&args.assets.join(format!("ref/{}-{n}.png", def.id)))?;
+            let (want, rw, rh) = assets::read_png(&assets.dirs[def.pack].join(format!("ref/{}-{n}.png", def.id)))?;
             if (rw, rh) != (v, v) {
                 return Err(format!("ref/{}-{n}.png is {rw} x {rh}, expected {v} x {v}", def.id));
             }
@@ -1231,28 +1242,57 @@ pub fn run(title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make:
 }
 
 /// The flat sprites to use: those `--sprites` names, or else the shared ones when the assets folder has none.
+/// A game with several packs gets the sprites of every pack that has some (`assets::load_packs`): none is named.
 fn sprite_dir(args: &Args) -> Option<PathBuf> {
+    if !args.shared.is_empty() {
+        return args.sprites.clone();
+    }
     let shared = std::path::Path::new(SHARED).join("sprites");
     let none = !files::is_file(&args.assets.join("sprites/sprites.json"));
     args.sprites.clone().or_else(|| (none && files::is_file(&shared.join("sprites.json"))).then_some(shared))
 }
 
+/// Every pack the program loads, in order: the shared ones, then the game's own folder.
+fn packs(args: &Args) -> Vec<&std::path::Path> {
+    args.shared.iter().chain([&args.assets]).map(|p| p.as_path()).collect()
+}
+
+/// Loads the packs `args` names as one set of assets.
+fn load(args: &Args, sprites: Option<&std::path::Path>) -> Result<Assets, String> {
+    assets::load_packs(&packs(args), sprites)
+}
+
 /// `run` for a game whose assets are in `dir` unless `--assets` says otherwise.
 pub fn run_in(dir: &str, title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make: Make) -> Result<(), String> {
-    let args = parse_in(dir, std::env::args().skip(1), help)?;
+    run_with(&[dir], title, help, needs_sprites, make)
+}
+
+/// `run` for a game that loads several packs as one: see `main_with`.
+pub fn run_with(dirs: &[&str], title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make: Make) -> Result<(), String> {
+    let args = parse_with(dirs, std::env::args().skip(1), help)?;
     let mut sprite_dir = sprite_dir(&args);
     if let Some(to) = &args.pack {
-        let n = crate::files::write_pack(&[&args.assets.join("objects.json"), &args.assets.join("sheets"), sprite_dir.as_ref().unwrap_or(&args.assets.join("sprites")), std::path::Path::new("levels"), std::path::Path::new("music")], to)?;
+        // of every pack what loading reads: its objects, its sheets and its sprites (or the sprites named instead)
+        let mut from = Vec::new();
+        for dir in packs(&args) {
+            from.extend([dir.join("objects.json"), dir.join("sheets")]);
+            if sprite_dir.is_none() {
+                from.push(dir.join("sprites"));
+            }
+        }
+        from.extend(sprite_dir.clone());
+        from.extend([PathBuf::from("levels"), PathBuf::from("music")]);
+        let n = crate::files::write_pack(&from.iter().map(|p| p.as_path()).collect::<Vec<_>>(), to)?;
         println!("{n} files packed into {}", to.display());
         return Ok(());
     }
-    if needs_sprites(&args) && sprite_dir.is_none() && !args.assets.join("sprites/sprites.json").is_file() {
+    if needs_sprites(&args) && sprite_dir.is_none() && !packs(&args).iter().any(|dir| dir.join("sprites/sprites.json").is_file()) {
         let dir = PathBuf::from("out/sprites");
         sprites::write_placeholders(&dir)?;
         println!("no sprite art yet: using stand-in sheets drawn into {}", dir.display());
         sprite_dir = Some(dir);
     }
-    let assets = assets::load(&args.assets, sprite_dir.as_deref())?;
+    let assets = load(&args, sprite_dir.as_deref())?;
     if args.compare {
         return compare(&args, &assets);
     }
@@ -1294,6 +1334,14 @@ pub fn web(title: &str, pack: &[u8], make: Make<'static>) {
 /// `web` for a game that starts with `main_in`: `dir` is the same folder.
 #[cfg(target_arch = "wasm32")]
 pub fn web_in(dir: &str, title: &str, pack: &[u8], make: Make<'static>) {
+    web_with(&[dir], title, pack, make);
+}
+
+/// `web` for a game that starts with `main_with`: `dirs` are the same folders, and `pack` (which the game's own
+/// `--pack` wrote) holds them all.
+#[cfg(target_arch = "wasm32")]
+pub fn web_with(dirs: &[&str], title: &str, pack: &[u8], make: Make<'static>) {
+    let dirs: Vec<String> = dirs.iter().map(|d| d.to_string()).collect();
     console_error_panic_hook::set_once();
     let start = || -> Result<(), String> {
         crate::files::mount(pack)?;
@@ -1306,8 +1354,8 @@ pub fn web_in(dir: &str, title: &str, pack: &[u8], make: Make<'static>) {
                 list.push(value.to_string());
             }
         }
-        let args = parse_in(dir, list.into_iter(), "")?;
-        let assets = assets::load(&args.assets, sprite_dir(&args).as_deref())?;
+        let args = parse_with(&dirs.iter().map(|d| d.as_str()).collect::<Vec<_>>(), list.into_iter(), "")?;
+        let assets = load(&args, sprite_dir(&args).as_deref())?;
         let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
         let app = App { title: title.to_string(), args, assets, make, demo: None, error: None, waiting: Default::default() };
         use winit::platform::web::EventLoopExtWebSys;
@@ -1327,7 +1375,19 @@ pub fn main(title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make
 /// `main` for a game with objects of its own: its assets are in `dir` (written by `tools/export.js --out`) unless
 /// `--assets` says otherwise. Without flat sprites there, those in `assets/sprites` are used.
 pub fn main_in(dir: &str, title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make: Make) {
-    if let Err(e) = run_in(dir, title, help, needs_sprites, make) {
+    main_with(&[dir], title, help, needs_sprites, make);
+}
+
+/// `main` for a game that loads several packs as one set of assets, for example
+/// `app::main_with(&["assets", "examples/NAME/assets"], ...)`: the shared objects, then a folder that holds only the
+/// game's own (written by `tools/export.js --out examples/NAME/assets --over assets` from the game's pages alone).
+///
+/// The objects of the first pack keep the indices they have without the second, and the flat sprites of every pack
+/// that has some are loaded the same way. An id may be in one pack only, unless the later pack was exported with
+/// `--replace ID` to draw its object in the other's place: `assets::load_packs` has the rules. The last folder is the
+/// game's own, the one `--assets` replaces; `--pack` packs all of them for `web_with`.
+pub fn main_with(dirs: &[&str], title: &str, help: &str, needs_sprites: &dyn Fn(&Args) -> bool, make: Make) {
+    if let Err(e) = run_with(dirs, title, help, needs_sprites, make) {
         eprintln!("{e}");
         std::process::exit(1);
     }

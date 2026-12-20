@@ -1,13 +1,22 @@
 #!/usr/bin/env node
 // Turns the objects of sprite-stack viewer pages (the sprite-stack-object skill's output) into files the engine loads.
 //
-//   node tools/export.js [--out DIR] [page1.html page2.html ...]
+//   node tools/export.js [--out DIR] [--over DIR] [--replace ID] [page1.html page2.html ...]
 //
 // With no page it reads the skill's example page. Several pages are merged into one objects.json, in the order given;
 // an object id may appear only once. (The older form, node tools/export.js viewer.html [more pages] outDir, still works.)
 //
+// A game with a few objects of its own exports only its own pages into its own folder and loads that folder after
+// the shared one (app::main_with(&["assets", "examples/NAME/assets"], ...)): nothing shared is exported again.
+//   --over DIR     the pack this one will be loaded after (may be given more than once). Nothing is read from it but
+//                  its ids: one that is also in these pages is an error here instead of when the game starts.
+//   --replace ID   this pack's object ID is meant to be drawn instead of the one an earlier pack has (a re-skin): it
+//                  takes that one's place when both are loaded. Covers the object's sizes (ID@1.5) too; may be given
+//                  more than once. Without it an id in two packs is an error.
+//
 // Writes into DIR (default: assets):
-//   objects.json          one entry per object: sizes, paints, parts, animation, and "sway" and "solid" when the page gives them
+//   objects.json          one entry per object: sizes, paints, parts, animation, and "sway" and "solid" when the page gives them;
+//                         and "replace", the ids --replace named, when there are any
 //   sheets/*.png          the slice sheets exactly as the skill draws them: one row of slices, ground slice on the left
 //   ref/<id>-<n>.png      the object drawn by the page's own JavaScript renderer, for comparing with the engine
 //
@@ -21,7 +30,7 @@
 // Needs only Node (no packages).
 const fs = require("fs"), path = require("path"), zlib = require("zlib"), os = require("os");
 
-const files = [];
+const files = [], over = [], replace = [];
 let outDir = "assets";
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i];
@@ -29,7 +38,12 @@ for (let i = 2; i < process.argv.length; i++) {
     outDir = process.argv[++i];
     if (!outDir) { console.error("--out needs a folder"); process.exit(2); }
   }
-  else if (a.startsWith("-")) { console.error("usage: node tools/export.js [--out DIR] [page1.html page2.html ...]   (did not understand " + a + ")"); process.exit(2); }
+  else if (a === "--over" || a === "--replace") {
+    const v = process.argv[++i];
+    if (!v) { console.error(a + (a === "--over" ? " needs a folder" : " needs an object id")); process.exit(2); }
+    (a === "--over" ? over : replace).push(v);
+  }
+  else if (a.startsWith("-")) { console.error("usage: node tools/export.js [--out DIR] [--over DIR] [--replace ID] [page1.html page2.html ...]   (did not understand " + a + ")"); process.exit(2); }
   // A page is whatever is named, with any extension, as it always was. Only a last argument that is neither called
   // .html nor an existing file, after at least one page, is the folder to write to (the older form).
   else if (/\.html?$/i.test(a) || !(i === process.argv.length - 1 && files.length) || (fs.existsSync(a) && fs.statSync(a).isFile())) files.push(a);
@@ -137,14 +151,23 @@ function withSizes(C, O) {
 
 fs.mkdirSync(path.join(outDir, "sheets"), { recursive: true });
 fs.mkdirSync(path.join(outDir, "ref"), { recursive: true });
-const objects = [], from = {};
+const objects = [], from = {}, sizeOf = {};
 let sheetCount = 0;
+// the ids of the packs this one goes over, and where each is from
+const under = {}, underOf = {};
+for (const dir of over) {
+  if (path.resolve(dir) === path.resolve(outDir)) throw new Error("--over " + dir + " is the folder being written: name the pack this one is loaded after");
+  for (const o of JSON.parse(fs.readFileSync(path.join(dir, "objects.json"), "utf8")).objects) { under[o.id] = dir; underOf[o.id] = o.of || o.id; }
+}
+const replaces = O => replace.includes(O.id) || replace.includes(O.of);
 
 for (const file of files) {
 const C = loadPage(file);
 for (const O of C.OBJECTS.flatMap(o => withSizes(C, o))) {
   if (from[O.id]) throw new Error("object id " + O.id + " is in both " + from[O.id] + " and " + file + ": ids must be unique");
   from[O.id] = file;
+  sizeOf[O.id] = O.of || O.id;
+  if (under[O.id] && !replaces(O)) throw new Error("object id " + O.id + " is in " + file + " and in the pack " + under[O.id] + ": ids must be unique. Give it a new id, or add --replace " + (O.of || O.id) + " if it is meant to be drawn instead of that one");
   C.set(O.w, O.h, O.count, O.view);
   const entry = { id: O.id, name: O.name, w: O.w, h: O.h, count: O.count, view: O.view, pos: O.pos, shadowSlice: O.shadowSlice,
     lightScale: O.lightScale || 1, maxSpacing: O.maxSpacing, loop: 0, fps: 8, rate: RATE, bob: null, parts: [], paints: [] };
@@ -215,5 +238,17 @@ for (const O of C.OBJECTS.flatMap(o => withSizes(C, o))) {
 }
 }
 
-fs.writeFileSync(path.join(outDir, "objects.json"), JSON.stringify({ refs: REFS, background: BG, objects: objects }));
+for (const id of replace) {
+  if (!from[id]) throw new Error("--replace " + id + ": no page given has an object with that id");
+  if (sizeOf[id] !== id) throw new Error("--replace " + id + ": that is one size of " + sizeOf[id] + ". A re-skin replaces every size of an object: use --replace " + sizeOf[id]);
+  if (over.length && !under[id]) throw new Error("--replace " + id + ": no pack named with --over has an object with that id");
+}
+// a re-skin must bring every size the first object has, or a game asking for one of them would get the old look
+for (const id in under) {
+  const of = underOf[id];
+  if (replace.includes(of) && !from[id]) throw new Error("--replace " + of + ": " + under[id] + " also has " + id + ". Give the object the same sizes in its page");
+}
+const manifest = { refs: REFS, background: BG, objects: objects };
+if (replace.length) manifest.replace = replace;
+fs.writeFileSync(path.join(outDir, "objects.json"), JSON.stringify(manifest));
 console.log(sheetCount + " sheets and " + objects.length * REFS.length + " reference pictures written to " + path.resolve(outDir));
