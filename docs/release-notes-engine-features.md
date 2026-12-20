@@ -274,10 +274,11 @@ leaning left was not the mirror of one leaning right; adjacent pies drew shared 
 - **Nothing was run in a window.** A game's own camera and tilt in a window, a fixed picture size on a real surface, the
   HUD on a real surface and its pointer mapping, the pixel-size keys with the HUD on, and soft shadow edges and tilting
   in motion were judged from code and still pictures only.
-- **One browser only.** The test page (`node tools/build-lab.js`, then `lab.html`) shows every feature as a live scene.
-  In Chromium 156 on Windows all 32 scenes start and draw without an error, and the pointer lands on the exact pixel
-  with the UI in the picture and at the window's resolution. Safari, Firefox, phones and screens with more than one
-  device px to the CSS px have not been tried.
+- **Chromium browsers only.** The test page (`node tools/build-lab.js`, then `lab.html`) shows every feature as a live
+  scene, and `node tools/test-lab.js` runs it in a hidden Chrome or Edge. In both (version 159, Windows) all 32 scenes
+  start and draw without an error, the pointer lands on the exact pixel at 1, 1.5, 2 and 3 device px to the CSS px, and
+  no frame pops while the camera turns or things fall. Touch works on a phone-sized page. Safari, Firefox and a real
+  phone have not been tried.
 - The new object fields and tiles have not been tried in Rainstrike or the rally.
 - Flat sprites from a second pack rest on a unit test: no game in the repository has a second sprite folder.
 - Very large or very many tilted objects.

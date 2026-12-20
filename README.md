@@ -256,9 +256,10 @@ has no wind).
 
 ## Not done yet
 
-- The newer engine features run in a browser (Chromium 156 on Windows): every scene of the test page, `lab.html`, starts and
-  draws without an error, and the pointer lands on the exact pixel with the UI in the picture and at the window's
-  resolution. Not tried: Safari, Firefox, a phone, a screen with more than one device px to the CSS px, and a native window.
+- The newer engine features run in Chrome and Edge 159 on Windows, checked by `node tools/test-lab.js`: every scene of the
+  test page starts and draws without an error, the pointer lands on the exact pixel at 1, 1.5, 2 and 3 device px to the
+  CSS px, and no frame pops while the camera turns or things fall. Touch was tried on a phone-sized page in Chrome, not on
+  a phone. Not tried: Safari, Firefox, a real phone, and a native window. Whether motion looks right is still for a person.
 - See-through things do not blend with each other: the nearer one shows. A see-through lamp casts no halo, effect
   particles are not hidden by see-through things, and a see-through object has no outline where it crosses a solid one.
 - A tilted object is lit with one height for each slice, does not sway, and looks slightly different from the same object
