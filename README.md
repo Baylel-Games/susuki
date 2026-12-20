@@ -15,13 +15,16 @@ The same code runs in a browser tab through WebGPU and as a desktop program.
   2 ms on a desktop GPU.
 - **A camera that turns and tilts**, from straight down to almost a side view.
 - **Built in:** wind that bends grass and trees, time of day and night lights, rain and fog, flat sprites and
-  particles, collisions, levels as JSON files, a pixel UI layer with menus, keyboard, mouse and gamepad, and sound
-  with wind and rain that follow the scene's weather.
+  particles, collisions, levels as JSON files, painted ground tiles, a pixel UI layer with menus, dials and bars,
+  keyboard, mouse, touch and gamepad, and sound with wind and rain that follow the scene's weather.
+- **Stacks that do more than stand.** An object can be see-through, tinted, tilted to any angle (it stays solid all the
+  way round) and run its animation at its own speed.
+- **Room for a game's own ideas.** A game can set its own camera, light shader and picture size, add its own draw
+  passes, draw its HUD at the screen's resolution, and load art of its own on top of the shared pack.
 - **Art as code.** Objects come from the [sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill):
   slice sheets, moving parts, walk frames, blinking lamps.
 
-It is a prototype: four starter games, tested on one desktop GPU and briefly in one Chromium
-browser. See "Not done yet" below.
+It is a prototype: four starter games, tested on one desktop GPU and in Chrome and Edge on Windows. See "Not done yet" below.
 
 **[Play the demos in your browser: susuki.baylel.games](https://susuki.baylel.games)**
 
@@ -35,7 +38,9 @@ node tools/serve-web.js                 # then open http://localhost:8080
 ```
 
 `node tools/build-lab.js` builds a test page, `lab.html`: a tab for every engine feature with a small live scene and a
-list of what to look for.
+list of what to look for. `node tools/test-lab.js` then runs that page in a hidden Chrome or Edge and prints PASS or
+FAIL: every scene starts and draws, a real pointer (or a finger, with `--phone`) lands on the right pixel, and no frame
+pops while the camera turns and things fall. `--browser edge` and `--dpr 2` run it another way.
 
 The page needs a browser with WebGPU. Assets and levels travel in one pack file inside the build.
 
@@ -52,6 +57,10 @@ objects. Starter games are built on it, to play, read and copy
 - [Rainstrike](examples/rainstrike/), a harbor brawler with six districts, paired throws and a controllable camera.
 - [Aegean Rally](examples/viraj/): 26 cars and ten stages, with suspension and tire physics, rivals, damage, night
   driving and a spoken co-driver.
+
+Three programs are not games. `examples/stacks.rs` shows see-through, tinted and tilted objects, `examples/hooks.rs` shows
+the UI shapes, the sharp HUD and a game's own camera and drawing, and `examples/lab` is the browser test page's program
+with a scene for each feature.
 
 ![the lamplighter by a burning lantern in the dark meadow](docs/lamplighter.png)
 
@@ -156,7 +165,8 @@ example. Games decide when to save and how to restore; the field keeps only its 
 - **Browser (WebGPU).** `node tools/build-web.js` then `node tools/serve-web.js` and open
   http://localhost:8080. Setup once: `rustup target add wasm32-unknown-unknown` and `cargo install
   wasm-bindgen-cli` at the wasm-bindgen version in Cargo.lock. Assets and levels travel in one pack
-  (`src/files.rs`). `?day=0&rain=1` after the address sets flags. Seen running in one Chromium browser.
+  (`src/files.rs`). `?day=0&rain=1` after the address sets flags. Tested in Chrome and Edge; see "In a browser" above
+  for the test page.
 - **UI layer.** `src/ui.rs` draws rectangles, bars and text (a built-in 5 x 7 font) in the picture's own pixels, in
   one pass over the finished picture. It has icons, key caps, fades, `Ui::over` to put something over a thing in the
   world, and a `Menu` of buttons, sliders and switches that keys, mouse and gamepad work. A game fills it each
@@ -165,6 +175,28 @@ example. Games decide when to save and how to restore; the field keeps only its 
   pause (Esc), options, controls, won and lost screens (`examples/field/hud.rs`);
   `--ui title|pause|options|controls|won|lost` shows one for a picture. The options (volumes, screen shake, tips) are
   kept with the engine's saves (`examples/field/settings.rs`).
+- **See-through, tinted and tilted objects.** `Object::opacity` and `Object::tint`, and the alpha of `Sprite::tint` for a
+  character. A see-through object is one even surface, however many of its slices overlap, and is still lit, outlined
+  and hidden by what stands in front. `Object::pitch` and `Object::roll` tilt an object about a point on its axis: it is
+  drawn as solid slabs, so it has no holes at any angle, and its shadow follows. `scene::tilt_lift` rests a tilted object
+  on the ground. `Object::speed` runs one object's animation faster, slower, frozen or backwards.
+  `cargo run --release --example stacks -- --help` lists scenes of all of these.
+- **Ground tiles.** `Scene::tiles` paints the ground from a sheet of square tiles, each turned or mirrored as the map
+  says; empty cells show the built-in ground. A level file holds the map (`levels/tiles.json`,
+  `--scene tiles` in the field). Tiles take light, night, fog and rain like the ground, and shadows darken them without
+  hiding what is painted. `Scene::shadow_edge` (`--shadow-edge N`) dithers a shadow's rim.
+- **Round and slanted UI shapes, and a sharp HUD.** `Ui::disc`, `ring`, `arc`, `pie`, `line`, `slant` and `slant_bar`
+  make dials, minimaps and angled bars. `Play::hud_scale` draws the whole UI at the window's resolution, over the
+  stretched picture, so text stays crisp over a coarse scene.
+- **A game's own camera, light and drawing.** `Play::camera` and `Play::tilt` set the camera every frame,
+  `Setup::lighting` gives a light shader and `Setup::size` a fixed picture size, `Play::frame` changes what is drawn,
+  and `Play::pass` draws with the game's own pipelines before the light or into the finished picture.
+  `examples/hooks.rs` does all of it.
+- **Packs.** A game loads the shared `assets/` and then a folder of its own (`app::main_with`), exported with
+  `node tools/export.js --out DIR --over assets`. Lamplighter does. Slices and sprites are packed into the atlas with a
+  skyline packer: the shared atlas is 4096 x 1674 where it was 4096 x 2521.
+- **Touch.** A finger is the pointer with the left button held, so menus can be tapped. There are no on-screen
+  controls for moving: that is a game's business.
 - **Object grid.** Still objects are kept in 96 px squares, so a frame looks only at the squares in view. The
   picture is identical; on the field it makes no measurable difference, since nearly all the time there goes to
   writing 120,000 slices. Larger worlds have not been timed.
@@ -172,6 +204,10 @@ example. Games decide when to save and how to restore; the field keeps only its 
 ![the pause screen](docs/ui-pause.png)
 ![the options](docs/ui-options.png)
 ![the abilities and a tip](docs/ui-abilities.png)
+![see-through and tinted objects among solid ones](docs/see-through.png)
+![tilted objects, some see-through, tinted or scaled](docs/tilt.png)
+![a tiled path at night, under lantern light and shadows](docs/tiles.png)
+![a HUD of dials and slanted bars at the screen's resolution over a coarse scene](docs/hud.png)
 ![night at the shrine](docs/field-night.png)
 ![rain and fog at dawn](docs/field-rain.png)
 
@@ -219,6 +255,12 @@ example. Games decide when to save and how to restore; the field keeps only its 
 - **Lighting is one full-screen pass.** The slice pass also writes each pixel's height. The light pass reads the heights
   around a pixel for walls, shade and lit edges, draws the outline, and adds the lamp halos. A 1/8-size mask of where
   lamps are keeps the halo loop off pixels no lamp can reach.
+- **Tinted, see-through and tilted objects take a second path.** Their slices are drawn as slabs one slice thick, and
+  the shader finds the nearest painted surface in each (`shaders/slabs.wgsl`). See-through ones go to a picture of
+  their own, which the light pass lays over the solid scene at each object's opacity (`shaders/see_through.wgsl`). A
+  frame without such objects runs neither.
+- **Ground tiles are read in the light pass.** The map is a texture of tile numbers and the sheet a second one; the
+  pass looks up the tile under each ground pixel before it lights it.
 - **Animation is data.** `tools/export.js` samples the skill's motion functions (`turn`, `move`, `lift`, `bob`) 120 times
   a second over the object's loop. Walk frames pick a sheet by time; blinking lamps are switched in the shader.
 
@@ -253,6 +295,11 @@ there is no grid to skip the far ones yet. The game step itself takes 0.003 ms.
 The `--compare` figures above were for the city's five objects. With the field's ten and their 16 redrawn sizes there are 93 pictures, and
 still no pixel differs by more than 2 levels (swaying objects are compared standing still, since the skill's viewer
 has no wind).
+
+The newer features, on the same machine: with none of them in use a frame costs what it did. See-through objects add
+about 0.03 ms to the light pass at 1920 x 1080 and one draw pass; twelve tilted gunships at 1500 x 760 take 0.14 ms in
+the slices pass; tiles take a few microseconds. `docs/release-notes-engine-features.md` has the details of every
+feature, its limits and what changes for existing code.
 
 ## Not done yet
 
