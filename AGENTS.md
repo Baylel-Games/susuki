@@ -138,8 +138,9 @@ A lamp in the art (`emissive`) always glows. One that can be put out needs a sec
   look slightly different from an upright one's, so keep an object that will fall at a roll of 1e-4 from the start.
 - `Object::speed` (1 as drawn, 0 frozen, negative backwards) runs its frames, moving parts, bob and blinking lamps. Change it
   mid-run with `Object::set_speed(speed, scene.time)`, or the animation jumps.
-- A game with its own `main` (Rainstrike, the rally) gets none of the three above, nor tiles, until it calls
-  `Scene::emit_with`, `Scene::emit_sprites_with`, `Renderer::set_extras` and `Renderer::set_tiles` every frame. `app` does.
+- A game with its own `main` gets none of the three above, nor tiles, until it calls `Scene::emit_with`,
+  `Scene::emit_sprites_with`, `Renderer::set_extras` and `Renderer::set_tiles` every frame. `app` does. Rainstrike and the
+  rally make the first three calls (the rally has only sprites); neither calls `set_tiles`.
 - Paint ground with `Scene::tiles`: a `TileMap` over a sheet PNG cut into squares. Tile 1 is top left, 0 is an empty cell,
   +4096 per quarter turn clockwise, +16384 mirrored. Empty cells and see-through pixels show the built-in ground. One layer only.
   In a level file: `"tiles": { "sheet": "assets/tiles/ground.png", "tile": 16, "origin": [240, 160], "rows": [[0, 1], [4099]] }`.
@@ -167,11 +168,14 @@ cargo install wasm-bindgen-cli --version VERSION    # the wasm-bindgen version i
 node tools/build-web.js                             # builds the games into web/; add a new one to the list in this file
 node tools/serve-web.js                             # then open http://localhost:8080
 node tools/build-lab.js                             # the test page: then open http://localhost:8080/lab.html
+node tools/test-lab.js                              # runs the test page in a hidden Chrome: PASS/FAIL, exit code 1 on a failure
 ```
 
 `web/lab.html` is the browser test page: a tab for every engine feature, each a small live scene of `examples/lab` with a
 list of what to look for. "Run every scene" opens them all and notes which start, draw and stay free of errors; a person
-ticks the rest. After a change to drawing, the UI or `app`, build it and run every scene. A new feature gets a scene in
+ticks the rest. After a change to drawing, the UI or `app`, build it and run `node tools/test-lab.js`: it opens no window, runs
+every scene, moves a real pointer over the pointer scene and watches for frames that pop while the camera turns and things
+fall. `--browser edge`, `--dpr 2` and `--phone` (a phone-sized page with touch) run it another way. A new feature gets a scene in
 `examples/lab/main.rs` and a tab in the `TABS` list of `web/lab.html`. Link to one scene with `lab.html#tiles/1`.
 
 ## Before you finish

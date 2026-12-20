@@ -158,7 +158,9 @@ impl Fall {
         let t = scene.time.rem_euclid(4.0);
         let down = (if t < 2.0 { t / 1.5 } else { (4.0 - t) / 1.5 }).clamp(0.0, 1.0);
         let o = &mut scene.objects[0];
-        o.roll = down * down * PI * 0.5;
+        // never exactly upright: an upright object is drawn as flat slices and a tilted one as slabs, whose walls look
+        // a little different, so going between the two would show as a jump
+        o.roll = 1e-4 + down * down * PI * 0.5;
         o.alt = tilt_lift(&assets.defs[o.def], o.pitch, o.roll, o.tilt_at, o.scale);
     }
 }

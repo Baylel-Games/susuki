@@ -336,7 +336,10 @@ fn render_scene(
         };
         let velocity = g.car.vel.rot(angle) * (PX * zoom);
         globals.blink[124] = [velocity.0, velocity.1 * squash, g.car.vel.len(), PX * zoom];
-        g.scene.emit_sprites(a, &wide, &mut sprites, &mut fx);
+        // the `_with` call and `set_extras` are what let a sprite be see-through
+        let mut extras = susuki::render::Extras::default();
+        g.scene.emit_sprites_with(a, &wide, &mut sprites, &mut fx, &mut extras);
+        r.set_extras(&extras);
         // Overlapping canopies can share a rounded ground line one frame
         // and split the next. Preserve their unsnapped relative depth so a
         // camera pan never swaps entire tree crowns by submission order.

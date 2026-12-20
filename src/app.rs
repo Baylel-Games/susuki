@@ -1293,7 +1293,7 @@ impl ApplicationHandler for App<'_> {
         }
         let Some(demo) = &mut self.demo else { return };
         // a browser allows sound only once the page has been touched, so the device is opened at a press
-        let touched = matches!(&event, WindowEvent::MouseInput { state: ElementState::Released, .. } | WindowEvent::KeyboardInput { event: winit::event::KeyEvent { state: ElementState::Pressed, .. }, .. });
+        let touched = matches!(&event, WindowEvent::MouseInput { state: ElementState::Released, .. } | WindowEvent::Touch(winit::event::Touch { phase: winit::event::TouchPhase::Ended, .. }) | WindowEvent::KeyboardInput { event: winit::event::KeyEvent { state: ElementState::Pressed, .. }, .. });
         if touched && demo.audible {
             demo.sound.open();
         }
@@ -1312,6 +1312,21 @@ impl ApplicationHandler for App<'_> {
                 demo.ui_in.moved = true;
             }
             WindowEvent::CursorLeft { .. } => demo.cursor = None,
+            // a finger is the pointer with the left button held. The pointer stays where the finger left the screen:
+            // a tap can start and end between two frames, and the UI must still find it over what was tapped
+            WindowEvent::Touch(touch) => {
+                demo.cursor = Some([touch.location.x as f32, touch.location.y as f32]);
+                demo.ui_in.moved = true;
+                match touch.phase {
+                    winit::event::TouchPhase::Started => {
+                        demo.pressed[0] = true;
+                        demo.ui_in.click = true;
+                        demo.mouse_down = true;
+                    }
+                    winit::event::TouchPhase::Moved => {}
+                    winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled => demo.mouse_down = false,
+                }
+            }
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
                 demo.config.width = size.width;
                 demo.config.height = size.height;

@@ -403,7 +403,9 @@ fn paint(
         (g.until[g.zone] - g.scene.time).max(0.),
     ];
     let (mut objects, mut sprites, mut fx) = (vec![], vec![], vec![]);
-    g.scene.emit(
+    // the `_with` calls and `set_extras` are what let an object be see-through, tinted or tilted
+    let mut extras = susuki::render::Extras::default();
+    g.scene.emit_with(
         a,
         &cam,
         &Options {
@@ -411,6 +413,7 @@ fn paint(
             top_first: true,
         },
         &mut objects,
+        &mut extras,
     );
     // Keep the decorative city perimeter behind the play area when orbiting.
     let (sn, cs) = angle.sin_cos();
@@ -419,7 +422,8 @@ fn paint(
         let outside = y == 165. || y == 1485. || x == 142. || x == 2058.;
         !outside || (x - cam.center[0]) * sn + (y - cam.center[1]) * cs < 0.
     });
-    g.scene.emit_sprites(a, &cam, &mut sprites, &mut fx);
+    g.scene.emit_sprites_with(a, &cam, &mut sprites, &mut fx, &mut extras);
+    r.set_extras(&extras);
     use susuki::ui::GOLD;
     let mut ui = susuki::ui::Ui::default();
     ui.clear(VIEW);

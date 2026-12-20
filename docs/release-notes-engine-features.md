@@ -48,7 +48,9 @@ Read these first.
   renderer.set_tiles(scene.tiles.as_ref())?;
   ```
 
-  The `app` module does this already, so the field and Lamplighter need no change.
+  The `app` module does this already, so the field and Lamplighter need no change. Rainstrike and the rally now make
+  the first three calls and still draw byte-identical pictures; see-through, tinted and tilted objects were tried in
+  both and work under their own light shaders. Neither calls `set_tiles`.
 - **A custom light shader** given to `Renderer::with_lighting` or `Setup::lighting` must not define functions called
   `tiles_over`, `soft_shadow`, `st_under`, `st_over` or `st_grade`, nor bindings called `tile_map` or `tile_sheet`.
 
