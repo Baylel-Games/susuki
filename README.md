@@ -253,6 +253,19 @@ has no wind).
 
 ## Not done yet
 
+- The newer engine features have been drawn and checked without a window only. Never run in a window or a browser: a game's
+  own camera and tilt (`Play::camera`, `Play::tilt`), a fixed picture size, the screen-resolution HUD on a real surface and
+  its pointer mapping, ground tiles, and see-through and tilted objects. The browser build of all of them compiles.
+- See-through things do not blend with each other: the nearer one shows. A see-through lamp casts no halo, effect
+  particles are not hidden by see-through things, and a see-through object has no outline where it crosses a solid one.
+- A tilted object is lit with one height for each slice, does not sway, and looks slightly different from the same object
+  upright at the moment it starts to tilt. Its shadow sits a little further off than an upright object's.
+- `see_through.wgsl` repeats the relief shading and the time-of-day block of `light.wgsl`: change both together.
+- There is one tile layer, tiles do not animate, and no key in a window changes `shadow_edge`.
+- `--video`, and `--shot` in a window, leave out a screen-resolution HUD.
+- Rainstrike and the rally still have their own `main`. The `Play` hooks cover their light shader, picture size, camera,
+  extra sprites and HUD, but not their input handling, sound, menus or bench flags, so neither has been moved over.
+
 - The field was built without anyone playing it: everything about its feel (run speed, slash timing, hit-stop,
   shake, knockback, wind, how dangerous the bandits are) was set from still pictures and numbers, and has been
   played only briefly since. None of it is tuned by hand yet.
