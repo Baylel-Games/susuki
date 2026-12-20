@@ -1,6 +1,10 @@
-//! A UI drawn in the picture's own pixels: rectangles, bars, text in a built-in 5 x 7 font, and menus that keys, a
-//! mouse or a gamepad can work. Nothing is kept between frames: a game fills a `Ui` every frame (`Play::ui`) and
-//! the renderer draws its quads over the finished picture.
+//! A UI drawn in the picture's own pixels: rectangles, bars, circles, lines, text in a built-in 5 x 7 font, and menus
+//! that keys, a mouse or a gamepad can work. Nothing is kept between frames: a game fills a `Ui` every frame
+//! (`Play::ui`) and the renderer draws its quads over the finished picture.
+//!
+//! Round and slanted shapes (`Ui::disc`, `ring`, `arc`, `pie`, `line`, `slant`) are cut into rows of whole pixels
+//! here, on the CPU, so their edges are as hard as a rectangle's and they lie in the order they were drawn like
+//! everything else. A shape costs about one quad for each row of pixels it covers.
 
 use bytemuck::{Pod, Zeroable};
 
@@ -113,7 +117,13 @@ pub struct Ui {
     /// How much of their own opacity the things drawn from now on have, 0 to 1. 1 at the start of a frame.
     pub alpha: f32,
     pub view: View,
+    /// Screen px to one of this UI's px: 1 (or 0, which means the same) for a UI drawn into the picture. Shapes are
+    /// cut and everything is put on this finer grid when it is more.
+    pub px: f32,
 }
+
+/// One turn, for `Ui::arc` and `Ui::pie`: angles there are in radians, 0 straight up, growing clockwise.
+pub const TURN: f32 = std::f32::consts::TAU;
 
 /// The width of a line of text, in px.
 pub fn width(text: &str, scale: f32) -> f32 {
@@ -131,6 +141,18 @@ impl Ui {
         self.quads.clear();
         self.size = size;
         self.alpha = 1.0;
+        self.px = 1.0;
+    }
+
+    /// Screen px to a UI px.
+    fn grain(&self) -> f32 {
+        if self.px > 0.0 { self.px } else { 1.0 }
+    }
+
+    /// The nearest place on the grid of screen px.
+    fn snap(&self, v: f32) -> f32 {
+        let k = self.grain();
+        if k == 1.0 { v.round() } else { (v * k).round() / k }
     }
 
     /// Where in the picture a place in the world is, `z` px above the ground.
@@ -147,7 +169,157 @@ impl Ui {
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, colour: Colour) {
         if w > 0.0 && h > 0.0 {
-            self.quads.push(UiQuad { rect: [x.round(), y.round(), w.round(), h.round()], uv: [0.0; 4], colour: self.seen(colour) });
+            self.quads.push(UiQuad { rect: [self.snap(x), self.snap(y), self.snap(w), self.snap(h)], uv: [0.0; 4], colour: self.seen(colour) });
+        }
+    }
+
+    /// Fills every screen px whose middle `inside` says belongs to a shape, looking only at the box from x0, y0 to
+    /// x1, y1 and never past the UI's edge. A run of px in a row is one quad, and rows that are the same as the row
+    /// above grow that row's quads instead of adding their own.
+    fn fill(&mut self, [x0, y0, x1, y1]: [f32; 4], colour: Colour, inside: impl Fn(f32, f32) -> bool) {
+        let (k, colour) = (self.grain(), self.seen(colour));
+        if colour[3] == 0 {
+            return;
+        }
+        // a UI that was never given a size has no edge
+        let edge = |n: usize| if self.size[n] > 0.0 { (self.size[n] * k).ceil() } else { 1e6 };
+        let (c0, c1) = ((x0 * k).floor().clamp(0.0, 1e6) as i32, (x1 * k).ceil().min(edge(0)) as i32);
+        let (r0, r1) = ((y0 * k).floor().clamp(0.0, 1e6) as i32, (y1 * k).ceil().min(edge(1)) as i32);
+        // the runs of the row above: first px, the px after the last, and their quad
+        let (mut above, mut here): (Vec<(i32, i32, usize)>, Vec<(i32, i32, usize)>) = (Vec::new(), Vec::new());
+        for row in r0..r1 {
+            let y = (row as f32 + 0.5) / k;
+            let mut start = None;
+            for col in c0..=c1 {
+                let on = col < c1 && inside((col as f32 + 0.5) / k, y);
+                match (on, start) {
+                    (true, None) => start = Some(col),
+                    (false, Some(from)) => {
+                        start = None;
+                        if let Some(&(_, _, quad)) = above.iter().find(|a| (a.0, a.1) == (from, col)) {
+                            self.quads[quad].rect[3] = (row + 1) as f32 / k - self.quads[quad].rect[1];
+                            here.push((from, col, quad));
+                        } else {
+                            here.push((from, col, self.quads.len()));
+                            self.quads.push(UiQuad { rect: [from as f32 / k, row as f32 / k, (col - from) as f32 / k, 1.0 / k], uv: [0.0; 4], colour });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            std::mem::swap(&mut above, &mut here);
+            here.clear();
+        }
+    }
+
+    /// The middle of a round shape, moved to the nearest corner or middle of a screen px: the shape is then the same
+    /// on both sides. On a corner (whole numbers, in a UI drawn into the picture) a radius of r is 2 r px across; on
+    /// the middle of a px (numbers ending in .5) it is 2 r - 1 px across for a radius ending in .5 too.
+    fn hub(&self, cx: f32, cy: f32) -> (f32, f32) {
+        let k = self.grain() * 2.0;
+        ((cx * k).round() / k, (cy * k).round() / k)
+    }
+
+    /// A filled circle round cx, cy.
+    pub fn disc(&mut self, cx: f32, cy: f32, r: f32, colour: Colour) {
+        self.arc(cx, cy, r, r, 0.0, TURN, colour);
+    }
+
+    /// A circle's outline, `thick` px wide, inside the radius.
+    pub fn ring(&mut self, cx: f32, cy: f32, r: f32, thick: f32, colour: Colour) {
+        self.arc(cx, cy, r, thick, 0.0, TURN, colour);
+    }
+
+    /// A slice of a filled circle, from the angle `from` clockwise to `to` (radians, 0 straight up; `TURN` is all
+    /// the way round): the part of a cooldown that is left, say.
+    pub fn pie(&mut self, cx: f32, cy: f32, r: f32, from: f32, to: f32, colour: Colour) {
+        self.arc(cx, cy, r, r, from, to, colour);
+    }
+
+    /// Part of a ring: `thick` px wide inside the radius, from the angle `from` clockwise to `to` (radians, 0
+    /// straight up). Nothing is drawn if `to` is not more than `from`; a whole turn or more is the whole ring.
+    pub fn arc(&mut self, cx: f32, cy: f32, r: f32, thick: f32, from: f32, to: f32, colour: Colour) {
+        let sweep = to - from;
+        if r <= 0.0 || thick <= 0.0 || sweep <= 0.0 || sweep.is_nan() {
+            return;
+        }
+        let (cx, cy) = self.hub(cx, cy);
+        let (outer, inner) = (r * r, if thick < r { (r - thick) * (r - thick) } else { -1.0 });
+        self.fill([cx - r, cy - r, cx + r, cy + r], colour, |x, y| {
+            let (dx, dy) = (x - cx, y - cy);
+            let d = dx * dx + dy * dy;
+            d <= outer && d > inner && (sweep >= TURN || (dx.atan2(-dy) - from).rem_euclid(TURN) <= sweep)
+        });
+    }
+
+    /// A straight line from `a` to `b`, `thick` px wide, with round ends. One no wider than a screen px is drawn
+    /// the pixel-art way: one px in every column (or row, if it is steeper than it is long), from the px `a` is in
+    /// to the px `b` is in.
+    pub fn line(&mut self, a: [f32; 2], b: [f32; 2], thick: f32, colour: Colour) {
+        let k = self.grain();
+        if thick <= 0.0 {
+            return;
+        }
+        if thick * k < 1.5 {
+            let colour = self.seen(colour);
+            // always from the same end, so a line is the same px whichever way round it is given
+            let (a, b) = if (a[0], a[1]) <= (b[0], b[1]) { (a, b) } else { (b, a) };
+            let [ax, ay, bx, by] = [a[0], a[1], b[0], b[1]].map(|v| (v * k).floor() as i32);
+            let n = (bx - ax).abs().max((by - ay).abs());
+            let at = |i: i32| if n == 0 { (ax, ay) } else { (ax + ((bx - ax) * i * 2 + n * (bx - ax).signum()) / (2 * n), ay + ((by - ay) * i * 2 + n * (by - ay).signum()) / (2 * n)) };
+            // px in a row (or a column) one after the other are one quad
+            let (mut i, flat) = (0, (bx - ax).abs() >= (by - ay).abs());
+            while i <= n {
+                let (first, mut last) = (at(i), at(i));
+                while i < n && (if flat { at(i + 1).1 == first.1 } else { at(i + 1).0 == first.0 }) {
+                    i += 1;
+                    last = at(i);
+                }
+                i += 1;
+                let (x, y) = (first.0.min(last.0), first.1.min(last.1));
+                let (w, h) = ((first.0 - last.0).abs() + 1, (first.1 - last.1).abs() + 1);
+                self.quads.push(UiQuad { rect: [x as f32 / k, y as f32 / k, w as f32 / k, h as f32 / k], uv: [0.0; 4], colour });
+            }
+            return;
+        }
+        let (d, half) = ([b[0] - a[0], b[1] - a[1]], thick * 0.5);
+        let len2 = (d[0] * d[0] + d[1] * d[1]).max(1e-9);
+        self.fill([a[0].min(b[0]) - half, a[1].min(b[1]) - half, a[0].max(b[0]) + half, a[1].max(b[1]) + half], colour, |x, y| {
+            // how far the px is from the nearest place on the line
+            let t = (((x - a[0]) * d[0] + (y - a[1]) * d[1]) / len2).clamp(0.0, 1.0);
+            let (ox, oy) = (x - a[0] - d[0] * t, y - a[1] - d[1] * t);
+            ox * ox + oy * oy <= half * half
+        });
+    }
+
+    /// The slanted box all slanted shapes are cut from: the rectangle x, y, w, h with its top edge pushed `lean` px
+    /// to the right of its bottom edge (to the left if negative), less `cut` px off its left, top, right and bottom.
+    fn sheared(&mut self, [x, y, w, h]: [f32; 4], lean: f32, cut: [f32; 4], colour: Colour) {
+        let k = self.grain();
+        let [x, y, w, h] = [x, y, w, h].map(|v| self.snap(v));
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        self.fill([x + lean.min(0.0), y + cut[1], x + w + lean.max(0.0), y + h - cut[3]], colour, |px, py| {
+            // every row of px is pushed a whole number of px, so the steps of the two sides are the same
+            let push = (lean * (y + h - py) / h * k).floor() / k;
+            px > x + push + cut[0] && px < x + push + w - cut[2]
+        });
+    }
+
+    /// A slanted rectangle: x, y, w, h with its top edge pushed `lean` px to the right of its bottom edge (to the
+    /// left if `lean` is negative). The bottom left corner stays at x, y + h.
+    pub fn slant(&mut self, x: f32, y: f32, w: f32, h: f32, lean: f32, colour: Colour) {
+        self.sheared([x, y, w, h], lean, [0.0; 4], colour);
+    }
+
+    /// `Ui::bar`, slanted like `Ui::slant`: a bar that is `part` (0..1) full.
+    pub fn slant_bar(&mut self, x: f32, y: f32, w: f32, h: f32, lean: f32, part: f32, fill: Colour, back: Colour) {
+        self.sheared([x, y, w, h], lean, [0.0; 4], INK);
+        self.sheared([x, y, w, h], lean, [1.0; 4], back);
+        let full = self.snap((self.snap(w) - 2.0) * part.clamp(0.0, 1.0));
+        if full > 0.0 {
+            self.sheared([x, y, w, h], lean, [1.0, 1.0, self.snap(w) - 1.0 - full, 1.0], fill);
         }
     }
 
@@ -180,7 +352,7 @@ impl Ui {
     /// Text with its top left at x, y; `scale` whole picture px to a font px. A character the font does not have
     /// is drawn as `?`. Returns the width.
     pub fn text(&mut self, x: f32, y: f32, scale: f32, colour: Colour, text: &str) -> f32 {
-        let (x, y, colour) = (x.round(), y.round(), self.seen(colour));
+        let (x, y, colour) = (self.snap(x), self.snap(y), self.seen(colour));
         for (n, c) in text.chars().enumerate() {
             let code = if (' '..='~').contains(&c) { c as u32 - 32 } else { '?' as u32 - 32 };
             if code != 0 {
@@ -436,6 +608,199 @@ mod tests {
 
     fn menu() -> Menu {
         Menu::new("OPTIONS", vec![Item::Slider("Music".into(), 0.5), Item::Switch("Shake".into(), true), Item::Button("Back".into())])
+    }
+
+    /// How many quads cover each screen px of a UI of w x h UI px: what the GPU would draw.
+    fn painted(ui: &Ui, w: usize, h: usize) -> Vec<u8> {
+        let k = ui.grain();
+        let (w, h) = ((w as f32 * k) as usize, (h as f32 * k) as usize);
+        let mut px = vec![0u8; w * h];
+        for q in &ui.quads {
+            let [x0, y0, x1, y1] = [q.rect[0], q.rect[1], q.rect[0] + q.rect[2], q.rect[1] + q.rect[3]].map(|v| (v * k).round() as usize);
+            // every quad lies on the grid of screen px
+            assert!(((q.rect[0] * k).round() - q.rect[0] * k).abs() < 1e-3 && ((q.rect[2] * k).round() - q.rect[2] * k).abs() < 1e-3, "{:?}", q.rect);
+            for y in y0..y1.min(h) {
+                for x in x0..x1.min(w) {
+                    px[y * w + x] += 1;
+                }
+            }
+        }
+        px
+    }
+
+    fn ui(px: f32) -> Ui {
+        let mut ui = Ui::default();
+        ui.clear([100.0, 100.0]);
+        ui.px = px;
+        ui
+    }
+
+    fn count(px: &[u8]) -> usize {
+        px.iter().filter(|&&p| p > 0).count()
+    }
+
+    #[test]
+    fn a_disc_is_round_the_same_on_all_sides_and_no_px_is_drawn_twice() {
+        for (grain, r) in [(1.0, 20.0f32), (1.0, 5.0), (3.0, 20.0), (2.0, 7.5)] {
+            let mut u = ui(grain);
+            u.disc(50.0, 50.0, r, WHITE);
+            let n = (100.0 * grain) as usize;
+            let px = painted(&u, 100, 100);
+            assert!(px.iter().all(|&p| p <= 1), "a px of a see-through disc would be drawn twice");
+            let area = std::f32::consts::PI * r * r * grain * grain;
+            assert!((count(&px) as f32 - area).abs() < area * 0.03 + 4.0, "{} px for an area of {area}", count(&px));
+            for y in 0..n {
+                for x in 0..n {
+                    assert_eq!(px[y * n + x], px[y * n + n - 1 - x]);
+                    assert_eq!(px[y * n + x], px[(n - 1 - y) * n + x]);
+                    assert_eq!(px[y * n + x], px[x * n + y]);
+                }
+            }
+            // as wide as it should be, and about a quad a row
+            let across = (0..n).filter(|&x| px[n / 2 * n + x] > 0).count();
+            assert_eq!(across as f32, 2.0 * r * grain);
+            assert!(u.quads.len() <= across, "{} quads for {across} rows", u.quads.len());
+        }
+    }
+
+    #[test]
+    fn a_ring_has_a_hole_and_an_arc_is_its_share_of_the_ring() {
+        let mut u = ui(1.0);
+        u.ring(50.0, 50.0, 30.0, 4.0, WHITE);
+        let ring = painted(&u, 100, 100);
+        assert_eq!(ring[50 * 100 + 50], 0);
+        assert_eq!((ring[50 * 100 + 20], ring[50 * 100 + 23], ring[50 * 100 + 24]), (1, 1, 0));
+        assert_eq!((ring[50 * 100 + 79], ring[50 * 100 + 76], ring[50 * 100 + 75]), (1, 1, 0));
+        // a quarter from straight up to the right is the top right quarter, and four quarters are the ring
+        let mut u = ui(1.0);
+        u.arc(50.0, 50.0, 30.0, 4.0, 0.0, TURN / 4.0, WHITE);
+        let quarter = painted(&u, 100, 100);
+        assert_eq!(count(&quarter) * 4, count(&ring));
+        for y in 0..100 {
+            for x in 0..100 {
+                assert_eq!(quarter[y * 100 + x], if x >= 50 && y < 50 { ring[y * 100 + x] } else { 0 });
+            }
+        }
+        // angles go clockwise, past a whole turn too; nothing for an arc of no length
+        let mut u = ui(1.0);
+        u.arc(50.0, 50.0, 30.0, 4.0, TURN * 0.75, TURN * 1.25, WHITE);
+        let top = painted(&u, 100, 100);
+        assert_eq!(count(&top) * 2, count(&ring));
+        assert!((0..100).all(|x| (50..100).all(|y| top[y * 100 + x] == 0)));
+        let mut u = ui(1.0);
+        u.arc(50.0, 50.0, 30.0, 4.0, 1.0, 1.0, WHITE);
+        u.pie(50.0, 50.0, 30.0, 2.0, 1.0, WHITE);
+        assert!(u.quads.is_empty());
+    }
+
+    #[test]
+    fn a_pie_is_its_share_of_the_disc() {
+        let (mut whole, mut half, mut third) = (ui(2.0), ui(2.0), ui(2.0));
+        whole.disc(50.0, 50.0, 24.0, WHITE);
+        half.pie(50.0, 50.0, 24.0, TURN / 4.0, TURN * 0.75, WHITE);
+        third.pie(50.0, 50.0, 24.0, 0.3, 0.3 + TURN / 3.0, WHITE);
+        let all = count(&painted(&whole, 100, 100));
+        assert_eq!(count(&painted(&half, 100, 100)) * 2, all);
+        assert!((count(&painted(&third, 100, 100)) as f32 * 3.0 - all as f32).abs() < all as f32 * 0.02);
+    }
+
+    #[test]
+    fn a_thin_line_is_one_px_a_step_from_end_to_end() {
+        for (a, b) in [([10.0, 10.0], [60.0, 25.0]), ([60.0, 25.0], [10.0, 10.0]), ([30.0, 80.0], [20.0, 5.0]), ([5.0, 5.0], [40.0, 40.0]), ([7.0, 9.0], [7.0, 9.0]), ([90.0, 3.0], [12.0, 3.0])] {
+            let mut u = ui(1.0);
+            u.line(a, b, 1.0, WHITE);
+            let px = painted(&u, 100, 100);
+            let long = (b[0] - a[0]).abs().max((b[1] - a[1]).abs()) as usize + 1;
+            assert_eq!(count(&px), long, "{a:?} to {b:?}");
+            assert!(px.iter().all(|&p| p <= 1));
+            assert_eq!((px[a[1] as usize * 100 + a[0] as usize], px[b[1] as usize * 100 + b[0] as usize]), (1, 1));
+        }
+        // the same line drawn from either end is the same px
+        let (mut there, mut back) = (ui(1.0), ui(1.0));
+        there.line([10.0, 10.0], [60.0, 25.0], 1.0, WHITE);
+        back.line([60.0, 25.0], [10.0, 10.0], 1.0, WHITE);
+        assert!(painted(&there, 100, 100) == painted(&back, 100, 100));
+        // level, it is one quad
+        let mut u = ui(1.0);
+        u.line([12.0, 3.0], [90.0, 3.0], 1.0, WHITE);
+        assert_eq!(u.quads.len(), 1);
+    }
+
+    #[test]
+    fn a_thick_line_is_as_wide_as_asked() {
+        let mut u = ui(1.0);
+        u.line([20.0, 50.0], [80.0, 50.0], 6.0, WHITE);
+        let px = painted(&u, 100, 100);
+        assert_eq!((0..100).filter(|&y| px[y * 100 + 50] > 0).count(), 6);
+        // round ends reach half the width past the ends, and no further
+        assert_eq!((px[50 * 100 + 17], px[50 * 100 + 16], px[50 * 100 + 82], px[50 * 100 + 83]), (1, 0, 1, 0));
+        let mut u = ui(1.0);
+        u.line([20.3, 20.1], [80.0, 43.7], 4.0, WHITE);
+        let px = painted(&u, 100, 100);
+        let area = 4.0 * (59.7f32 * 59.7 + 23.6 * 23.6).sqrt() + std::f32::consts::PI * 4.0;
+        assert!((count(&px) as f32 - area).abs() < area * 0.05, "{} px for an area of {area}", count(&px));
+        assert!(px.iter().all(|&p| p <= 1));
+    }
+
+    #[test]
+    fn a_slanted_rectangle_keeps_its_width_and_steps_evenly() {
+        let mut u = ui(1.0);
+        u.slant(20.0, 30.0, 40.0, 8.0, 8.0, WHITE);
+        let px = painted(&u, 100, 100);
+        for row in 0..8 {
+            let on: Vec<usize> = (0..100).filter(|&x| px[(30 + row) * 100 + x] > 0).collect();
+            // the bottom row starts at x; each row above it one px further right
+            assert_eq!((on.len(), on[0]), (40, 20 + 7 - row), "row {row}");
+        }
+        assert_eq!(count(&px), 320);
+        // leaning the other way it mirrors; with no lean it is one quad, a rectangle
+        let mut left = ui(1.0);
+        left.slant(20.0, 30.0, 40.0, 8.0, -8.0, WHITE);
+        let on: Vec<usize> = (0..100).filter(|&x| painted(&left, 100, 100)[30 * 100 + x] > 0).collect();
+        assert_eq!((on.len(), on[0]), (40, 12));
+        let mut flat = ui(1.0);
+        flat.slant(20.0, 30.0, 40.0, 8.0, 0.0, WHITE);
+        assert_eq!(flat.quads.len(), 1);
+        assert_eq!(flat.quads[0].rect, [20.0, 30.0, 40.0, 8.0]);
+    }
+
+    #[test]
+    fn a_slanted_bar_fills_by_its_part_inside_an_edge_of_one_px() {
+        let fill = |part: f32| {
+            let mut u = ui(1.0);
+            u.slant_bar(20.0, 30.0, 42.0, 8.0, 4.0, part, RED, DIM);
+            u
+        };
+        // rows of the inside: 6 of them, 40 px each
+        let reds = |u: &Ui| u.quads.iter().filter(|q| q.colour == RED).map(|q| (q.rect[2] * q.rect[3]) as usize).sum::<usize>();
+        assert_eq!((reds(&fill(0.0)), reds(&fill(0.5)), reds(&fill(1.0)), reds(&fill(7.0))), (0, 120, 240, 240));
+        let u = fill(0.5);
+        let ink: Vec<&UiQuad> = u.quads.iter().filter(|q| q.colour == INK).collect();
+        assert_eq!(ink.iter().map(|q| (q.rect[2] * q.rect[3]) as usize).sum::<usize>(), 42 * 8);
+        // the fill starts one px inside the edge on every row it is on
+        for q in u.quads.iter().filter(|q| q.colour == RED) {
+            let edge = ink.iter().find(|i| i.rect[1] <= q.rect[1] && i.rect[1] + i.rect[3] > q.rect[1]).unwrap();
+            assert_eq!(q.rect[0], edge.rect[0] + 1.0);
+        }
+    }
+
+    #[test]
+    fn a_finer_grid_gives_finer_shapes_and_the_same_rectangles() {
+        let (mut coarse, mut fine) = (ui(1.0), ui(4.0));
+        for u in [&mut coarse, &mut fine] {
+            u.rect(10.2, 10.0, 20.0, 5.0, WHITE);
+            u.disc(50.0, 50.0, 10.0, WHITE);
+        }
+        assert_eq!(coarse.quads[0].rect, [10.0, 10.0, 20.0, 5.0]);
+        assert_eq!(fine.quads[0].rect, [10.25, 10.0, 20.0, 5.0]);
+        // four times the rows, every one a quarter of a UI px tall
+        assert!(fine.quads.len() > coarse.quads.len() * 3);
+        assert!(fine.quads[1..].iter().all(|q| (q.rect[3] * 4.0).fract() == 0.0));
+        // a shape never reaches past the UI's edge
+        let mut u = ui(1.0);
+        u.disc(0.0, 0.0, 5000.0, WHITE);
+        assert_eq!(count(&painted(&u, 100, 100)), 10_000);
+        assert_eq!(u.quads.len(), 1);
     }
 
     #[test]
