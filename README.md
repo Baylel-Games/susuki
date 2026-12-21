@@ -12,7 +12,8 @@ The same code runs in a browser tab through WebGPU and as a desktop program.
 - **Pixel-exact.** Everything is drawn into a low-resolution picture and scaled up by whole pixels: objects, light,
   weather and UI share one pixel grid. No sub-pixel smear, no mixed pixel sizes.
 - **Fast.** One instanced quad per slice, depth from height, no sorting: the field below draws 118,000 slices in
-  2 ms on a desktop GPU.
+  2 ms on a desktop GPU. Repeated still scenery (grass, trees) can share its layers, which draws a field of 21,200
+  objects more than three times faster.
 - **A camera that turns and tilts**, from straight down to almost a side view.
 - **Built in:** wind that bends grass and trees, time of day and night lights, rain and fog, flat sprites and
   particles, collisions, levels as JSON files, painted ground tiles, a pixel UI layer with menus, dials and bars,
@@ -21,8 +22,12 @@ The same code runs in a browser tab through WebGPU and as a desktop program.
   way round) and run its animation at its own speed.
 - **Room for a game's own ideas.** A game can set its own camera, light shader and picture size, add its own draw
   passes, draw its HUD at the screen's resolution, and load art of its own on top of the shared pack.
+- **Cutscenes in the running game.** A timed camera, actors that are moved, hidden or added for the shot without touching
+  the game's state, cues, a soundtrack in step, skip, and a handoff back to the player.
 - **Art as code.** Objects come from the [sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill):
   slice sheets, moving parts, walk frames, blinking lamps.
+- **A sculptor for objects.** A local page where a person turns an object and marks a part, an area or empty space, and
+  says in a chat what should change there. The coding agent beside it writes the versions to choose from.
 
 It is a prototype: four starter games, tested on one desktop GPU and in Chrome and Edge on Windows. See "Not done yet" below.
 
@@ -57,6 +62,8 @@ objects. Starter games are built on it, to play, read and copy
 - [Rainstrike](examples/rainstrike/), a harbor brawler with six districts, paired throws and a controllable camera.
 - [Aegean Rally](examples/viraj/): 26 cars and ten stages, with suspension and tire physics, rivals, damage, night
   driving and a spoken co-driver.
+
+`tools/sculpt.js` is the sculptor, and `art/sculpts/` holds what was made with it.
 
 Three programs are not games. `examples/stacks.rs` shows see-through, tinted and tilted objects, `examples/hooks.rs` shows
 the UI shapes, the sharp HUD and a game's own camera and drawing, and `examples/lab` is the browser test page's program
@@ -129,8 +136,46 @@ stops the script early and reports only the checks it got to (`--shot-frame N` s
 
 ## In-game cutscenes
 
-[Direct the existing scene](docs/cinematics.md) with timed camera moves, temporary poses,
-sound and a handoff back to the player.
+A game can play a cutscene over the scene it is running, written in Rust like the rest of the game:
+
+- **A clock.** A `Sequence` of so many seconds that can pause, seek, be skipped (Space) or be cancelled, with named
+  cues that reach the game in order as they are passed.
+- **A camera for the shot.** `Track`s of keys with easing move, turn, tilt and shake the camera. It starts from the game's
+  own camera and is applied for the frame only, so the game's camera is where it was when the shot ends.
+- **Actors.** A `Shot` can hide an object, draw an edited copy of it somewhere else, hold one of its frames, or add
+  objects that exist only for the shot. Nothing in the scene is moved: collisions and the game's state stay as they are.
+  An actor can be tinted, see-through or tilted like any object.
+- **The rest of the frame.** The sequence says whether the game goes on updating, whether the controls reach it, whether
+  wind and particles keep moving and whether the HUD is drawn.
+- **A soundtrack** that follows the clock, through pauses and seeks.
+- **A handoff.** `Play::finish_sequence` is told whether it ended, was skipped or was cancelled, and makes what was shown true.
+
+It is four optional methods of `Play` (`sequence`, `direct`, `cue`, `finish_sequence`); a game without them is unchanged.
+[The cutscene guide](docs/cinematics.md) has the details.
+
+```
+cargo run --release --example lab -- --bench --scene cutscene    # plays one off-screen: PASS/FAIL
+cargo run --release --example lab -- --scene cutscene            # in a window: Space skips it, and it plays again
+```
+
+The same scene is the Cutscene tab of the test page. Its code is `Cutscene` in `examples/lab/main.rs`.
+
+## The sculptor
+
+`node tools/sculpt.js` serves a page at http://127.0.0.1:8090 that shows one sprite-stack object. A person turns and
+tilts it and marks what should change: a named part, a painted area, or a box of empty space to build in. They say what
+they want in a chat with a coding agent, with the page open beside it. The agent reads what is open and selected
+(`--state`), writes code that draws voxels, looks at the result from four sides (`--preview`) and puts up to four versions
+in the page (`--push`). The person keeps one, or none.
+
+- An object is its list of changes, replayed in order: any change can be taken out again and put back.
+- Only what is selected can change, whatever the code does.
+- Objects already in `art/` can be opened and changed, and a finished one is exported as an art page for
+  `tools/export.js`, like any other object.
+- There are no painting tools and no API keys: the work is done by the agent in the chat. It needs only Node.
+
+[AGENTS.md](AGENTS.md) has the loop an agent follows, and `tools/sculptor/AGENT.md` what its code may call.
+`node tools/test-sculpt.js` checks the object model and the export without a browser.
 
 ## Saves
 
@@ -252,12 +297,15 @@ example. Games decide when to save and how to restore; the field keeps only its 
 
 - **One quad per slice.** By default each ordinary slice in view is one instance in a single draw call. Slices are trimmed
   to the rectangle their pixels cover and packed into one atlas.
-- **Repeated scenery can share layers.** Set `scene.share_scenery = true` and place simple, still, single-frame
-  objects first. Each model and paint then uploads its layers once per frame. An ordinary object that needs its
-  own layers ends the run so depth ties stay in order. Slabs keep their own path. The app handles this through
-  `Scene::emit_with` and `Renderer::set_extras`. Shared slices are outside `Play::frame`'s editable instance list.
-  Compare `cargo run --release --example lab -- --bench --scene grove` with `--scene grove-plain` or switch
-  between them in the lab's Shared scenery tab.
+- **Repeated scenery can share its layers.** Normally the CPU writes one record for every slice of every object in view,
+  every frame. With `scene.share_scenery = true`, still objects without frames, moving parts or a bob (grass, trees) send
+  their layers once for each model and paint, and one small record for each object; the vertex shader does the rest.
+  The picture is the same, pixel for pixel. Store such objects first in `Scene::objects`: sharing ends at the first
+  object in view that cannot be shared, so that slices at equal depth stay in the order they were stored, and
+  `--bench` prints where it ended. Tinted, see-through and tilted objects keep their own path. Shared slices are not in the
+  instance list `Play::frame` can edit. A game with its own `main` gets it through `Scene::emit_with` and
+  `Renderer::set_extras`. Compare `cargo run --release --example lab -- --bench --scene grove` with `--scene grove-plain`,
+  or switch between them in the test page's Shared scenery tab.
 - **No sorting.** A slice's depth is how far it is raised. At any one screen pixel, the slice raised further is the one
   nearer the camera, so the depth buffer gets overlaps right between slices, parts and objects alike.
 - **The same pixels as the skill.** The fragment shader finds the slice pixel under a screen pixel exactly as the
@@ -307,6 +355,16 @@ The `--compare` figures above were for the city's five objects. With the field's
 still no pixel differs by more than 2 levels (swaying objects are compared standing still, since the skill's viewer
 has no wind).
 
+Shared scenery, on the same machine: a field of 21,200 objects (`--scene grove` of the lab), 17,500 of them in view at
+1600 x 900, 341,000 slices.
+
+| | Building the list | Upload | Frame |
+| --- | --- | --- | --- |
+| Ordinary | 3.4 ms | 1.0 ms, 16 MB | 5.0 ms |
+| Shared | 0.7 ms | 0.1 ms, 0.8 MB | 1.5 ms |
+
+The GPU's part is the same 0.5 ms either way: what is saved is the CPU writing and sending the list.
+
 The newer features, on the same machine: with none of them in use a frame costs what it did. See-through objects add
 about 0.03 ms to the light pass at 1920 x 1080 and one draw pass; twelve tilted gunships at 1500 x 760 take 0.14 ms in
 the slices pass; tiles take a few microseconds. `docs/release-notes-engine-features.md` has the details of every
@@ -322,6 +380,15 @@ feature, its limits and what changes for existing code.
   particles are not hidden by see-through things, and a see-through object has no outline where it crosses a solid one.
 - A tilted object is lit with one height for each slice, does not sway, and looks slightly different from the same object
   upright at the moment it starts to tilt. Its shadow sits a little further off than an upright object's.
+- Shared scenery ends at the first object in view that moves, has frames or parts, is scaled or raised: one such object
+  stored first switches it off for everything after it. Nothing groups objects by itself yet. It was measured on one
+  desktop GPU.
+- Cutscenes were checked off-screen and on the test page in Chrome, not by a person in a window: skipping, pausing, keys
+  held through a locked cutscene, a gamepad and the soundtrack's timing by ear are untried. A soundtrack must be
+  uncompressed 44.1 kHz stereo PCM built into the program (about 10 MB a minute), not the Ogg, MP3 or FLAC that music
+  can be. A held frame needs an object with a frame rate, and a tilted actor always has its shadow.
+- The sculptor opens no object with frames, moving parts or a bob, paints solid colours only, and its previews use the
+  engine's camera angle, not the tilt the person has in the page.
 - `see_through.wgsl` repeats the relief shading and the time-of-day block of `light.wgsl`: change both together.
 - There is one tile layer, tiles do not animate, and no key in a window changes `shadow_edge`.
 - `--video`, and `--shot` in a window, leave out a screen-resolution HUD.
