@@ -118,6 +118,102 @@ New objects are drawn in a page like `art/field-objects.html`:
 
 A lamp in the art (`emissive`) always glows. One that can be put out needs a second object without it: change `Object::def`.
 
+## Make objects with the sculptor
+
+The sculptor is a local page for making and changing sprite-stack objects together with a person. They look at the object,
+turn and tilt it, and mark what should change. They say what they want in their chat with you. You write the code that draws
+it. There are no painting tools and the page has no prompt box: everything is asked for in the chat.
+
+### Start it
+
+```
+node tools/sculpt.js            # serves http://127.0.0.1:8090 until stopped: run it in the background
+```
+
+Ask the person to open that address beside the chat: in an app with a browser pane, open it there; otherwise any browser
+window. `--port N` serves on another port; give the same `--port N` to the commands below. It listens on this machine only.
+
+### The loop
+
+Do these four steps for every request, in the repository root.
+
+1. **Read what is open and selected.** `node tools/sculpt.js --state` prints JSON. Read it every time, even when you
+   think you know: the selection is how the person points, and it changes between messages.
+
+   | Field | Means |
+   | --- | --- |
+   | `page` | `"open"`, or a sentence saying the page is not open: ask the person to open it |
+   | `id` | the open object. Missing: nothing is open, and what you make is a new object |
+   | `screen` | `start`, `object`, `versions` (they are choosing; `choosing` lists what is on offer) or `changes` |
+   | `object` | size `[w, h, count]`, the box the voxels fill, and each named part with its box |
+   | `changes` | every change so far, oldest first: the sentence and the code that did it. The code says where everything is |
+   | `selection` | present when something is marked: `kind` is `part`, `area` or `new` (empty space) |
+   | `where` | the box round what may change: `from` and `to` corners, and `part` for a part |
+   | `slices` | the voxels in and round the selection as text, a block per slice, with the colour of each character |
+   | `rev` | a number that goes up whenever the object, selection or screen changes |
+
+2. **Write the versions** to a file, by habit `out/sculpt/push.json` (git ignores `out/`):
+
+   ```json
+   { "prompt": "make the roof red clay tiles",
+     "takes": [ { "note": "Red clay tiles in rows", "code": "S.part(\"roof\"); S.box(...);" },
+                { "note": "Darker, weathered tiles", "code": "..." } ] }
+   ```
+
+   | Field | Means |
+   | --- | --- |
+   | `prompt` | what the person asked, in their words. It becomes the line in the object's list of changes |
+   | `takes` | 1 to 4 versions; give 3 unless asked otherwise, and make them really different |
+   | `takes[].code` | JavaScript that draws voxels through `S`. `tools/sculptor/AGENT.md` lists every call, the axes and how to make it look right: read it before the first take |
+   | `takes[].note` | a few words shown under the version |
+   | `takes[].size` | `[w, h, count]`, each 8 to 96: needed in every take of a new object, ignored otherwise |
+   | `new` | `true` makes a new object although another is open |
+   | `part`, `grow` | change this named part instead of what is selected, and the empty space within `grow` voxels of it (3 unless given, at most 8) |
+   | `for` | the `rev` you read: the push is refused if anything changed since |
+
+3. **Look before you show.** `node tools/sculpt.js --preview out/sculpt/push.json` runs each take on the open object,
+   inside the selection, and prints how many voxels changed or why it failed. It writes `out/sculpt/preview/take1.png`,
+   `take2.png`... : each version from four sides. Open the pictures. Fix what is wrong and preview again. `--preview` with no
+   file writes `out/sculpt/preview/now.png`: the object as it is, with the selection lit and the rest dimmed.
+4. **Show them.** `node tools/sculpt.js --push out/sculpt/push.json` puts the versions in the page, where they turn. The
+   person keeps one, or cancels. Nothing is saved until they keep one, so say "the versions are in the page", not "done".
+   After they keep one, `--state` shows it as the last of `changes`.
+
+### What a selection allows
+
+Only voxels inside the selection change, whatever the code does: the page enforces it, and `--preview` does the same.
+
+| The person | `selection.kind` | Your code can |
+| --- | --- | --- |
+| selected nothing | none | change anything |
+| clicked a part (Part) | `part` | change that part, and empty space within 3 voxels of it |
+| painted over the object (Area) | `area` | change what was painted and a little round it. A brush reaches only the sides they could see |
+| marked a box on a plane (Space) | `new` | fill the empty voxels of that box. What is already filled does not change: build in the space, touching what is next to it |
+
+- "Make it bigger" needs room: a part can grow only into its margin, so use `"part"` with `"grow"` up to 8, or ask them
+  to mark space.
+- If they painted some of a part and plainly mean all of it, push with `"part"` and tell them you did.
+- If "it" could be two things, say which you took it to be.
+- A change runs on the object as it is. Change what was asked and leave the rest: do not redraw the object.
+- Keep a part's name when you rebuild it (`S.part("roof")` before drawing), and name new parts: an unnamed voxel
+  cannot be picked with Part.
+
+### Objects, files and games
+
+- An object is its list of changes, replayed in order. The person can take any line out and put it back in the page's
+  list of changes; the first line cannot be removed.
+- Kept objects are saved as `art/sculpts/ID.json`. Do not edit these by hand while the page has the object open.
+- An object from `art/*.html` can be opened in the page ("open one from art/") and changed. It comes without named parts,
+  so Part does nothing on it until a change names some. Objects with frames, moving parts or a bob cannot be opened.
+- "Export to art/" in the page writes `art/sculpts/ID.html`, an art page like the others, with the empty room round the
+  object cut away. To use it in a game:
+  `node tools/export.js --out examples/NAME/assets --over assets art/sculpts/ID.html`, then as "Start a new game" says.
+- Voxels are solid colours. Glass is painted to look like glass; see-through comes from `Object::opacity` in the game.
+  A lamp colour (`S.glow`) glows in the engine.
+- The preview pictures use the engine's camera angle, not the tilt the person has in the page.
+- `node tools/test-sculpt.js` checks the object model and the export without a browser. Run it after changing
+  `tools/sculpt.js` or `tools/sculptor/`. After changing those, the server must be started again and the page reloaded.
+
 ## Rules and traps
 
 - The world is in px, x right and y down the screen; `alt` is height above the ground. One art px is one picture px: do not scale art to
@@ -171,7 +267,7 @@ node tools/serve-web.js                             # then open http://localhost
 node tools/build-lab.js                             # the test page: then open http://localhost:8080/lab.html
 node tools/test-lab.js                              # runs the test page in a hidden Chrome: PASS/FAIL, exit code 1 on a failure
 node tools/sculpt.js                                # the sculptor: then open http://127.0.0.1:8090 beside the chat
-node tools/sculpt.js --state                        # beside the open page: what is open and selected. Then --preview FILE and --push FILE (tools/sculptor/AGENT.md)
+node tools/sculpt.js --state                        # what is open and selected in the page. "Make objects with the sculptor" above has the rest
 node tools/test-sculpt.js                           # the sculptor's object model and export, no browser: PASS/FAIL
 ```
 
