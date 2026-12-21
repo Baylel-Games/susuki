@@ -7,7 +7,7 @@
 //!
 //!   cargo run --release --example lab -- --bench --frames 30 --scene pointer --ui sharp --shot out/lab.png
 //!
-//! The scenes of `examples/stacks.rs` and `examples/hooks.rs` are shown as they are; `pointer`, `packs` and `combo`
+//! The scenes of `examples/stacks.rs` and `examples/hooks.rs` are shown as they are; `pointer`, `packs`, `combo` and `grove`
 //! are this program's own. It loads two packs, the shared one and Lamplighter's, so every scene also tests that.
 
 use std::f32::consts::PI;
@@ -16,7 +16,7 @@ use susuki::app::{self, Args, Ask, Keys, Play, Setup};
 use susuki::assets::Assets;
 use susuki::effects::Effects;
 use susuki::level::Level;
-use susuki::scene::{tilt_lift, Meadow, Object, Scene};
+use susuki::scene::{tilt_lift, Meadow, Motion, Object, Rng, Scene};
 use susuki::ui::{self, Ui, UiInput};
 
 #[allow(dead_code)]
@@ -35,6 +35,7 @@ lab [options]
                     the UI is drawn at the window's resolution
                     packs: objects of the shared pack beside objects of a second pack
                     combo: a falling pine, a ghost and a tilted car on ground tiles, with soft shadow edges
+                    grove, grove-plain: a dense field with or without shared scenery layers
                     tiles: the ground tile demo level
                     hud, director: the scenes of examples/hooks.rs (city and director)
                     anything else: a scene of examples/stacks.rs (see-through, mixed, roll-ID, fall-ID, speed-ID ...)
@@ -242,11 +243,42 @@ fn combo(args: &Args, assets: &Assets) -> Result<Setup, String> {
     Ok(Setup { play: Some(Box::new(Combo { first, middle: [x, y] })), ..Setup::new(scene) })
 }
 
+/// Same seeded field in both modes. Keep the walker last so it draws over the
+/// grass on depth ties, and leave the middle open to see it bend the grass.
+fn grove(assets: &Assets, shared: bool) -> Result<Setup, String> {
+    let grass = [find(assets, "grass")?, find(assets, "grass@1.3")?, find(assets, "pampas")?];
+    let trees = [find(assets, "pine@2.2")?, find(assets, "maple@2.2")?];
+    let world = [1600.0, 1600.0];
+    let centre = [800.0, 800.0];
+    let mut objects = Vec::new();
+    let mut rng = Rng(42);
+    for i in 0..21_199 {
+        let tree = i >= 20_000;
+        let def = if tree { trees[rng.below(trees.len())] } else { grass[rng.below(grass.len())] };
+        let mut pos = [rng.f() * world[0], rng.f() * world[1]];
+        while tree && (pos[0] - centre[0]).hypot(pos[1] - centre[1]) < 210.0 {
+            pos = [rng.f() * world[0], rng.f() * world[1]];
+        }
+        let paint = rng.below(assets.defs[def].paints.len());
+        objects.push(Object { def, paint, pos, turn: rng.f() * 2.0 * PI, ..Object::default() });
+    }
+    let walker = objects.len();
+    let motion = Motion::Circle { centre, radius: 55.0, speed: 0.12 };
+    objects.push(Object { def: find(assets, "walker")?, pos: centre, motion, ..Object::default() });
+    let mut scene = on_grass(Scene::new(objects, world, None, Effects::new(&assets.sprites)));
+    scene.share_scenery = shared;
+    scene.pusher_object = Some(walker);
+    scene.wind.strength = 0.55;
+    Ok(Setup::new(scene))
+}
+
 fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
     match args.scene.as_deref().unwrap_or("pointer") {
         "pointer" => pointer(args, assets),
         "packs" => packs(assets),
         "combo" => combo(args, assets),
+        "grove" => grove(assets, true),
+        "grove-plain" => grove(assets, false),
         "tiles" => Ok(Setup::new(Level::load(Path::new("levels/tiles.json"))?.scene(assets)?)),
         "hud" => hooks::build("city", args, assets),
         "director" => hooks::build("director", args, assets),

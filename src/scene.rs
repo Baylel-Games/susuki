@@ -412,6 +412,11 @@ impl Meadow {
 
 pub struct Scene {
     pub objects: Vec<Object>,
+    /// Opt in to sharing templates for the leading run of simple static
+    /// scenery in `emit_with`. Place repeated single-frame objects first. The first
+    /// incompatible ordinary object ends the run to preserve drawing order.
+    /// Faded, tinted or tilted props still go into the slab buffers. Off by default.
+    pub share_scenery: bool,
     pub world: [f32; 2],
     pub streets: Option<Streets>,
     /// The field scene's ground; `None` everywhere else.
@@ -565,6 +570,7 @@ impl Scene {
     pub fn new(objects: Vec<Object>, world: [f32; 2], streets: Option<Streets>, effects: Effects) -> Scene {
         Scene {
             objects,
+            share_scenery: false,
             world,
             streets,
             meadow: None,
@@ -826,8 +832,9 @@ impl Scene {
     }
 
     /// `emit`, with the slices of objects that are tinted, see-through or tilted written into `extras` instead, for
-    /// `Renderer::set_extras`. Without such objects it does what `emit` does.
+    /// `Renderer::set_extras`. With `share_scenery`, repeated stacks also go into `extras`.
     pub fn emit_with(&self, assets: &Assets, cam: &Camera, opts: &Options, out: &mut Vec<Instance>, extras: &mut Extras) -> usize {
+        extras.batch.clear();
         extras.slabs.clear();
         extras.see_through.clear();
         self.emit_all(assets, cam, opts, out, Some(extras))
@@ -859,6 +866,7 @@ impl Scene {
             }
             None => near.extend(0..self.objects.len() as u32),
         }
+        let mut sharing = self.share_scenery;
         for o in near.iter().map(|&n| &self.objects[n as usize]) {
             let def = &assets.defs[o.def];
             let rel = [o.pos[0] - cam.center[0], o.pos[1] - cam.center[1]];
@@ -875,7 +883,21 @@ impl Scene {
                 continue;
             }
             seen += 1;
-            let Some(extras) = extras.as_deref_mut().filter(|_| tilted || o.opacity < 1.0 || o.tint != [255; 3]) else {
+            let slab = tilted || o.opacity < 1.0 || o.tint != [255; 3];
+            if let Some(extra) = extras.as_deref_mut().filter(|_| sharing && !slab) {
+                // Place these in one ordered draw before the regular instances.
+                // Stop at the first incompatible solid to preserve depth ties.
+                if matches!(o.motion, Motion::Still) && o.scale == 1.0 && o.alt == 0.0 && o.flash == 0.0
+                    && o.sway.is_none() && o.solid.is_none() && def.parts.is_empty() && def.bob.is_none()
+                    && def.paints[o.paint].frames.len() == 1 {
+                    let t = o.anim_time(self.time);
+                    extra.batch.add((o.def, o.paint), o.pos, o.turn + cam.angle, t, &mut extra.scratch,
+                        |v| emit_object(def, o, t, cam.angle, opts, v));
+                    continue;
+                }
+                sharing = false;
+            }
+            let Some(extras) = extras.as_deref_mut().filter(|_| slab) else {
                 emit_object(def, o, o.anim_time(self.time), cam.angle, opts, out);
                 continue;
             };
@@ -1468,6 +1490,107 @@ mod tests {
 
     fn camera() -> (Camera, Options) {
         (Camera { center: [100.0, 100.0], angle: 0.3, view: [400.0, 300.0], squash: 0.75, shake: [0.0, 0.0] }, Options { spacing: 1.0, top_first: true })
+    }
+
+    #[test]
+    fn shared_scenery_preserves_order_and_all_slice_inputs_across_frames() {
+        let assets = assets();
+        let (mut cam, mut opts) = camera();
+        let mut objects = Vec::new();
+        for n in 0..48 {
+            let def = assets.def(if n % 2 == 0 { "grass" } else { "pine" }).unwrap();
+            objects.push(Object {
+                def, paint: n % 3, pos: [80.0 + n as f32, 90.0], turn: n as f32 * 0.4,
+                phase: n as f32 * 0.1, ..Object::default()
+            });
+        }
+        // A moving object and the tree behind it must stay in the ordinary draw.
+        objects.push(Object { def: assets.def("walker").unwrap(), motion: Motion::Free, pos: [100.0; 2], ..Object::default() });
+        objects.push(Object { def: assets.def("pine").unwrap(), pos: [100.0; 2], ..Object::default() });
+        let mut scene = Scene::new(objects, [200.0; 2], None, Effects::default());
+        scene.regrid();
+        let (mut plain, mut tail, mut extras) = (Vec::new(), Vec::new(), Extras::default());
+        for (angle, spacing, top_first) in [(0.3, 0.8, true), (-1.0, 1.6, false)] {
+            cam.angle = angle;
+            opts.spacing = spacing;
+            opts.top_first = top_first;
+            scene.time += 0.25;
+            scene.share_scenery = true;
+            assert_eq!(scene.emit(&assets, &cam, &opts, &mut plain), 50);
+            assert_eq!(scene.emit_with(&assets, &cam, &opts, &mut tail, &mut extras), 50);
+            let (shared, bytes) = extras.shared();
+            assert!(shared > 0 && bytes < shared * std::mem::size_of::<Instance>());
+            assert_eq!(extras.slices() + tail.len(), plain.len());
+            assert!(!tail.is_empty() && tail.iter().all(|s| s.anchor == [100.0; 2]));
+            let mut expanded = extras.batch.expand();
+            expanded.extend_from_slice(&tail);
+            assert_eq!(bytemuck::cast_slice::<Instance, u8>(&plain), bytemuck::cast_slice::<Instance, u8>(&expanded));
+        }
+        scene.share_scenery = false;
+        scene.emit_with(&assets, &cam, &opts, &mut tail, &mut extras);
+        assert!(extras.is_empty());
+        assert_eq!(extras.shared(), (0, 0));
+        assert_eq!(tail.len(), plain.len());
+    }
+
+    #[test]
+    fn shared_scenery_skips_slabs_and_respects_per_object_overrides() {
+        let assets = assets();
+        let (cam, opts) = camera();
+        let grass = || Object { def: assets.def("grass").unwrap(), pos: [100.0; 2], ..Object::default() };
+        let objects = vec![
+            grass(), Object { tint: [80, 90, 100], ..grass() }, Object { opacity: 0.5, ..grass() }, grass(),
+            Object { solid: Some(Solid::Round(2.0)), ..grass() }, grass(),
+        ];
+        let mut scene = Scene::new(objects, [200.0; 2], None, Effects::default());
+        scene.share_scenery = true;
+        let (mut tail, mut extras) = (Vec::new(), Extras::default());
+        scene.emit_with(&assets, &cam, &opts, &mut tail, &mut extras);
+        let count = extras.slabs.len();
+        assert!(count > 0);
+        assert_eq!(extras.see_through.len(), count);
+        assert_eq!(extras.shared().0, 2 * count);
+        assert_eq!(tail.len(), 2 * count);
+        assert!(tail[0].ltd[3] >= 0.0 && tail[count].ltd[3] < 0.0);
+    }
+
+    // Needs a graphics adapter. Exercise the real shader, including partial
+    // blocks, equal depths, an ordinary walker and an empty frame after reuse.
+    #[test]
+    #[ignore]
+    fn shared_scenery_matches_ordinary_pixels() {
+        let assets = assets();
+        let (mut cam, mut opts) = camera();
+        let mut renderer = crate::app::headless(&assets, (400, 300)).unwrap();
+        let objects = ["pine", "maple", "grass", "pine", "walker"].iter().enumerate().map(|(i, id)| Object {
+            def: assets.def(id).unwrap(), pos: [80.0 + 8.0 * i as f32, 100.0],
+            turn: i as f32 * 0.3, ..Object::default()
+        }).collect();
+        let mut scene = Scene::new(objects, [200.0; 2], None, Effects::default());
+        let (mut instances, mut extras) = (Vec::new(), Extras::default());
+        for (angle, spacing, top_first) in [(0.0, 1.0, true), (0.7, 1.4, false)] {
+            cam.angle = angle;
+            opts.spacing = spacing;
+            opts.top_first = top_first;
+            scene.update(0.1);
+            let globals = crate::app::globals(&assets, &scene, &cam, true, true);
+            renderer.draw(&globals, &[], &[], &[], None);
+            let empty = renderer.read_picture();
+            let mut draw = |shared| {
+                scene.share_scenery = shared;
+                scene.emit_with(&assets, &cam, &opts, &mut instances, &mut extras);
+                assert_eq!(extras.shared().0 > 0, shared);
+                renderer.set_extras(&extras);
+                renderer.draw(&globals, &instances, &[], &[], None);
+                renderer.read_picture()
+            };
+            let plain = draw(false);
+            let shared = draw(true);
+            assert!(plain == shared, "shared scenery changed pixels at angle {angle}");
+            assert!(empty != plain);
+            renderer.draw(&globals, &[], &[], &[], None);
+            assert!(renderer.read_picture() == empty, "scenery leaked into the next frame");
+        }
     }
 
     #[test]

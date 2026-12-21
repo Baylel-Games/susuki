@@ -13,6 +13,8 @@
 //!
 //! The picture is low-res on purpose: one picture pixel is one slice pixel, as in the skill's viewer.
 
+mod stacks;
+
 use crate::assets::{Assets, ATLAS_W};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
@@ -104,6 +106,7 @@ pub struct Slab {
 /// `Renderer::set_extras` takes it. Keep one between frames, so that nothing is allocated.
 #[derive(Default)]
 pub struct Extras {
+    pub(crate) batch: stacks::Batch,
     /// Slices of solid objects that are tinted or tilted.
     pub slabs: Vec<Slab>,
     /// Slices of see-through objects.
@@ -116,11 +119,15 @@ pub struct Extras {
 
 impl Extras {
     pub fn is_empty(&self) -> bool {
-        self.slabs.is_empty() && self.see_through.is_empty() && self.sprites.is_empty()
+        self.batch.slices == 0 && self.slabs.is_empty() && self.see_through.is_empty() && self.sprites.is_empty()
     }
-    /// Slices in it, solid and see-through.
+    /// Logical layer count and upload size of the shared scenery.
+    pub fn shared(&self) -> (usize, usize) {
+        (self.batch.slices, self.batch.bytes())
+    }
+    /// Slices in all extra draws, including the shared scenery.
     pub fn slices(&self) -> usize {
-        self.slabs.len() + self.see_through.len()
+        self.slabs.len() + self.see_through.len() + self.batch.slices
     }
 }
 
@@ -258,6 +265,8 @@ pub struct Renderer {
     capacity: usize,
     slices_bind: wgpu::BindGroup,
     slices: wgpu::RenderPipeline,
+    slices_layout: wgpu::BindGroupLayout,
+    stacks: Option<stacks::Gpu>,
     /// Solid sprites then effects, each with room for `.1` instances.
     sprite_buffers: [(wgpu::Buffer, usize); 2],
     sprites_bind: wgpu::BindGroup,
@@ -416,6 +425,43 @@ fn stamps(timing: &Option<(wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer)>, slot: u
     })
 }
 
+fn slice_pipeline(
+    device: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, entry: &str,
+    topology: wgpu::PrimitiveTopology, stride: u64, attributes: &[wgpu::VertexAttribute],
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("slices"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: stride,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes,
+            })],
+        },
+        primitive: wgpu::PrimitiveState { topology, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[target(COLOUR), target(INFO)],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 impl Renderer {
     pub fn new(
         adapter: &wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue, assets: &Assets, window_format: Option<wgpu::TextureFormat>, size: (u32, u32),
@@ -469,37 +515,8 @@ impl Renderer {
 
         let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Uint16x4, 5 => Sint16x4];
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("slices"), bind_group_layouts: &[Some(&slices_layout)], immediate_size: 0 });
-        let slices = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("slices"),
-            layout: Some(&pl),
-            vertex: wgpu::VertexState {
-                module: &slices_module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Instance>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &attributes,
-                })],
-            },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &slices_module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[target(COLOUR), target(INFO)],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let slices = slice_pipeline(&device, &pl, &slices_module, "vs", wgpu::PrimitiveTopology::TriangleStrip,
+            std::mem::size_of::<Instance>() as u64, &attributes);
         // Tinted, see-through and tilted objects: slices.wgsl again with slabs.wgsl after it, which has their entry
         // points. They write the depth themselves, so the plain slices keep a pipeline that does not.
         let slabs_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -714,6 +731,8 @@ impl Renderer {
             capacity,
             slices_bind,
             slices,
+            slices_layout,
+            stacks: None,
             sprite_buffers,
             sprites_bind,
             sprite_atlas,
@@ -917,14 +936,20 @@ impl Renderer {
         })
     }
 
-    /// The tinted, tilted and see-through things the next `draw` draws as well as what it is given. They are for that
-    /// one frame: call this before every `draw` that has any. A frame without any costs nothing more than before.
+    /// Shared scenery, slabs and see-through sprites for the next `draw`. Call this before each frame that has any.
     pub fn set_extras(&mut self, extras: &Extras) {
-        if extras.is_empty() {
+        // Games using ordinary slices never compile the extra pipeline.
+        if extras.batch.slices != 0 && self.stacks.is_none() {
+            self.stacks = Some(stacks::Gpu::new(&self.device, &self.slices_layout));
+        }
+        if let Some(stacks) = &mut self.stacks {
+            stacks.prepare(&self.device, &self.queue, &extras.batch);
+        }
+        if extras.slabs.is_empty() && extras.see_through.is_empty() && extras.sprites.is_empty() {
             self.extras = [0; 3];
             return;
         }
-        let slabs = extras.slices();
+        let slabs = extras.slabs.len() + extras.see_through.len();
         if slabs > self.slab_buffer.1 {
             self.slab_buffer.1 = slabs.next_power_of_two();
             self.slab_buffer.0 = Self::slab_buffer(&self.device, self.slab_buffer.1);
@@ -1073,6 +1098,9 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if let Some(stacks) = &mut self.stacks {
+                stacks.draw(&mut pass, &self.slices_bind);
+            }
             if !instances.is_empty() {
                 pass.set_pipeline(&self.slices);
                 pass.set_bind_group(0, &self.slices_bind, &[]);

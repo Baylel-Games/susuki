@@ -413,7 +413,7 @@ pub struct Frame<'a> {
     pub options: &'a Options,
     /// What the shaders are told: `globals` filled it in from the scene and the camera.
     pub globals: &'a mut Globals,
-    /// Every slice of every object in view.
+    /// Ordinary slices. Slabs and opt-in shared scenery have their own buffers.
     pub instances: &'a mut Vec<Instance>,
     /// The solid flat sprites and blob shadows, and the blended ones, drawn in the order they are in.
     pub sprites: &'a mut Vec<SpriteInstance>,
@@ -737,6 +737,10 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     let pick = |q: f32| sorted[((sorted.len() - 1) as f32 * q) as usize];
     println!("scene: {} objects, {} slices stored, atlas {} x {}", scene.objects.len(), assets.slice_count, assets::ATLAS_W, assets.atlas_h);
     println!("picture: {w} x {h} px, slices {} first, lighting {}", if args.top_first { "top" } else { "bottom" }, if args.lit { "on" } else { "off" });
+    let (shared, bytes) = extras.shared();
+    if shared > 0 {
+        println!("scenery in final frame: {shared} shared slices, {bytes} bytes uploaded");
+    }
     println!("in view: {:.0} objects, {:.0} slices drawn per frame", mean(&seen), mean(&drawn));
     if !scene.sprites.is_empty() || mean(&particles) > 0.0 {
         println!(
@@ -1218,7 +1222,7 @@ impl Demo {
             let status = self.play.as_ref().map(|play| play.status()).filter(|s| !s.is_empty()).map_or(String::new(), |s| format!("{s} | "));
             self.window.set_title(&format!(
                 "{title} | {status}{} objects, {} in view, {} slices | build {:.2} ms, GPU {:.2} ms | {:.0} fps | {} x {} px | tilt {:.0}",
-                self.scene.objects.len(), seen, self.instances.len(), self.tally.1 / n, self.gpu_ms, n / since, w, h, self.tilt
+                self.scene.objects.len(), seen, self.instances.len() + self.extras.slices(), self.tally.1 / n, self.gpu_ms, n / since, w, h, self.tilt
             ));
             self.tally = (0, 0.0, Instant::now());
         }
