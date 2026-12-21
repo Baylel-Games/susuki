@@ -20,6 +20,7 @@ cargo run --release --example viraj -- --bench                          # the ra
 cargo run --release --example stacks -- --bench --scene mixed --shot out/x.png   # see-through, tinted and tilted objects; --help lists the scenes
 cargo run --release --example hooks -- --bench --scene director --ui sharp      # UI shapes, the sharp HUD and a game's own camera and drawing: PASS/FAIL
 cargo run --release --example field -- --bench --scene tiles --shot out/tiles.png   # the ground tile demo
+cargo run --release --example lab -- --bench --scene cutscene                     # a cutscene plays over a scene: PASS/FAIL
 cargo test --release --example viraj                                    # a game's own tests; also with lamplighter and rainstrike. The rally's take 90 seconds
 ```
 
@@ -85,6 +86,8 @@ the camera follows) are required; `ui`, `sound`, `paused` and the rest have defa
   world, and `--turn` and `--look` do not move it.
 - `hud_scale` draws the UI at the window's resolution instead of into the low-res picture, so text stays sharp.
 - `frame` changes a frame before it is drawn: add, remove or sort instances and sprites, change `Globals`.
+- `sequence`, `direct`, `cue` and `finish_sequence` run a cutscene over the scene: a timed camera, hidden or temporary
+  actors that leave the game's state alone, cues, and a handoff back. `docs/cinematics.md` says how.
 - `has_pass` and `pass` draw with the game's own pipelines into the engine's colour, info and depth before the light
   (`Stage::Scene`), or into the finished picture (`Stage::Picture`).
 - `Setup::lighting` gives a light shader (WGSL like `shaders/default.wgsl`) and `Setup::size` a fixed picture size.
