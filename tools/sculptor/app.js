@@ -56,7 +56,7 @@ function show(screen) {
   $("close").hidden = !(screen === "changes" || screen === "versions");
   $("close").textContent = screen === "versions" ? "Cancel" : "Close";
   $("ask").hidden = screen === "wait";
-  $("again").hidden = screen !== "versions";
+  $("again").hidden = screen !== "versions" || !!(S.asked && S.asked.pushed);
   if (has) { var n = S.doc.changes.filter(function (c) { return !c.off; }).length; $("openChanges").textContent = n + (n === 1 ? " change" : " changes"); }
   $("text").placeholder = screen === "start" ? "A stone shrine with a tiled roof" : screen === "versions" ? "Not quite? Say what to push further"
     : S.sel && S.sel.kind === "new" ? "What goes here?" : S.sel ? "What should change here?" : "Change anything";
@@ -389,6 +389,40 @@ function whoList(list) {
   $("whoBox").hidden = (list.agents || []).length < 2;
 }
 $("who").onchange = function () { try { localStorage.setItem("sculptor.who", this.value); } catch (e) {} };
+
+// ---- an agent beside the page ------------------------------------------------------------------------------------------
+// The server is told what is open and selected whenever that changes, so an agent in a chat beside this page can read
+// it (node tools/sculpt.js --state). Versions it pushes arrive here and are shown like any others.
+var told = "", rev = 0, offerN = null;
+function count(mask) { var n = 0; for (var i = 0; i < mask.length; i++) n += mask[i]; return n; }
+function tell() {
+  var d = S.doc, sel = S.sel && d ? S.sel : null;
+  var sig = [S.screen, d ? d.id : "", d ? d.changes.map(function (c) { return c.id + (c.off ? "-" : "+"); }).join("") : "", sel ? sel.kind + sel.label + count(sel.mask) : ""].join("|");
+  if (sig === told) return;
+  told = sig; rev++;
+  var body = { rev: rev, screen: S.screen, id: d ? d.id : null };
+  if (d) {
+    var r = request("");
+    body.object = r.object; body.changes = r.changes; body.where = r.where; body.slices = r.slices;
+    if (sel) { body.selection = { kind: sel.kind, label: sel.label, voxels: count(sel.mask) }; body.mask = Vox.maskText(sel.mask); }
+  }
+  if (S.screen === "versions" && S.asked) body.choosing = { prompt: S.asked.prompt, versions: S.takes.map(function (t) { return t.error ? "failed: " + t.error : t.note || "ok"; }) };
+  api("POST", "/api/state", body).catch(function () { told = ""; });
+}
+function listen() {
+  api("GET", "/api/offer" + (offerN === null ? "" : "?after=" + offerN)).then(function (j) {
+    var o = j.offer; offerN = o ? o.n : offerN === null ? j.n : offerN;
+    if (!o) return;
+    S.job = null;
+    if (o.fresh) { S.doc = null; S.sel = null; S.rect = null; }
+    else if (!S.doc) return;
+    S.asked = { prompt: o.prompt, sel: S.sel, isNew: !S.doc, refs: [], pushed: true };
+    say("");
+    return versions(o.takes);
+  }).catch(function () {});
+}
+setInterval(tell, 300);
+setInterval(listen, 1000);
 
 function ask(prompt, refs) {
   refs = refs || [];

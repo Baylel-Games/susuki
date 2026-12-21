@@ -3,6 +3,9 @@
 //
 //   node tools/sculpt.js [--port 8090]      then open http://127.0.0.1:8090
 //   node tools/sculpt.js --pending          lists the requests that wait for an agent
+//   node tools/sculpt.js --state            for an agent beside the page: what is open and what is selected
+//   node tools/sculpt.js --preview [FILE]   pictures of the open object, or of what the takes in FILE would make
+//   node tools/sculpt.js --push FILE        shows the takes in FILE in the page, for the person to keep one
 //
 // The page (tools/sculptor/) shows one object and one prompt box. A request goes to an agent, which answers with code
 // that draws voxels (tools/sculptor/AGENT.md says how). Who the agent is:
@@ -37,6 +40,100 @@ if (process.argv.includes("--pending")) {
   process.exit(0);
 }
 const portAt = process.argv.indexOf("--port"), PORT = portAt > 0 ? +process.argv[portAt + 1] : 8090;
+
+// ---- for an agent working beside the page ------------------------------------------------------------------------------
+// These talk to a sculptor that is already running (node tools/sculpt.js) and end. tools/sculptor/AGENT.md says more.
+function argAfter(flag) { const i = process.argv.indexOf(flag), v = process.argv[i + 1]; return i > 0 && v && !v.startsWith("--") ? v : null; }
+async function tell(method, url, body) {
+  let res;
+  try { res = await fetch("http://127.0.0.1:" + PORT + url, { method: method, headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined }); }
+  catch (e) { throw new Error("the sculptor is not running on port " + PORT + ": start it with  node tools/sculpt.js"); }
+  const j = await res.json();
+  if (!res.ok) throw new Error(j.error || "the sculptor answered " + res.status);
+  return j;
+}
+function writePng(out, rgba, w, h) {
+  const zlib = require("zlib"), raw = Buffer.alloc((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++) Buffer.from(rgba.buffer, rgba.byteOffset + y * w * 4, w * 4).copy(raw, y * (w * 4 + 1) + 1);
+  const table = new Int32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c; });
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8); head.writeUInt32BE(data.length, 0); head.write(type, 4, "ascii");
+    let c = -1; for (const b of Buffer.concat([head.subarray(4), data])) c = table[(c ^ b) & 255] ^ (c >>> 8);
+    const tail = Buffer.alloc(4); tail.writeUInt32BE((c ^ -1) >>> 0, 0);
+    return Buffer.concat([head, data, tail]);
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6;
+  fs.writeFileSync(out, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]));
+}
+// The page's own drawing code, run here: what a picture shows is what the page shows.
+function viewer() {
+  const Core = new Function(core() + "\nreturn { set: function (w, h, c, v) { W = w; H = h; COUNT = c; VIEW = v; }, lightStack: lightStack, outlineStack: outlineStack };")();
+  const window = {};
+  new Function("window", "Vox", "Core", fs.readFileSync(path.join(PAGE, "render.js"), "utf8"))(window, Vox, Core);
+  return window.View;
+}
+// One picture of an object from four sides, each pixel 4 x 4. What is outside `mask` is dimmed.
+function picture(file, grid, mask) {
+  const View = viewer(), v = new View(grid, true), n = v.size, K = 4, GAP = 2, W = (n * 4 + GAP * 3) * K, H = n * K, out = new Uint8Array(W * H * 4);
+  for (let i = 0; i < W * H; i++) { out[i * 4] = 27; out[i * 4 + 1] = 31; out[i * 4 + 2] = 41; out[i * 4 + 3] = 255; }
+  for (let t = 0; t < 4; t++) {
+    const buf = v.draw(0.6 + t * Math.PI / 2, mask ? { mask: mask, dim: true } : {});
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const s = (y * n + x) * 4; if (!buf[s + 3]) continue;
+      for (let dy = 0; dy < K; dy++) for (let dx = 0; dx < K; dx++) {
+        const d = ((y * K + dy) * W + (t * (n + GAP) + x) * K + dx) * 4;
+        out[d] = buf[s]; out[d + 1] = buf[s + 1]; out[d + 2] = buf[s + 2];
+      }
+    }
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  writePng(file, out, W, H);
+  return path.relative(process.cwd(), file).split(path.sep).join("/");
+}
+function takesFrom(file) {
+  const a = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (!Array.isArray(a.takes) || !a.takes.length) throw new Error(file + " has no takes");
+  return a;
+}
+async function agentCommand() {
+  const SHOTS = path.join(ROOT, "out", "sculpt", "preview");
+  if (process.argv.includes("--state")) {
+    const s = await tell("GET", "/api/state");
+    delete s.mask;
+    s.waiting = pending().map(f => ({ answer: f.replace(/\.json$/, ".answer.json"), request: JSON.parse(fs.readFileSync(f, "utf8")) }));
+    if (!s.waiting.length) delete s.waiting;
+    return console.log(JSON.stringify(s, null, 1));
+  }
+  const s = await tell("GET", "/api/state");
+  if (process.argv.includes("--push")) {
+    const a = takesFrom(argAfter("--push") || ""), r = await tell("POST", "/api/push", a);
+    return console.log("shown in the page: " + r.takes + " version(s) of \"" + a.prompt + "\" for " + r.where + ". The person keeps one there, or none.");
+  }
+  // --preview [FILE]: the open object, or what each take in FILE would make of it, as pictures to look at
+  const file = argAfter("--preview"), a = file ? takesFrom(file) : null, fresh = a && (a.new || !s.id);
+  let doc = null, base = null, mask = null;
+  if (!fresh) {
+    if (!s.id) throw new Error("no object is open in the page");
+    doc = await tell("GET", "/api/sculpt/" + s.id);
+    base = Vox.replay(doc).grid;
+    if (s.mask) mask = Vox.maskFrom(s.mask, base);
+  }
+  if (!a) return console.log(picture(path.join(SHOTS, "now.png"), base, mask) + "  the open object from four sides" + (mask ? ", the selection lit" : ""));
+  a.takes.forEach((t, i) => {
+    t = checkTake(t);
+    const size = t.size || [48, 48, 48], d = fresh ? { w: size[0], h: size[1], count: size[2], changes: [] } : doc;
+    const change = { id: "try", code: t.code }; if (mask) change.mask = s.mask;
+    const r = Vox.replay(d, [change]), err = r.errors.find(e => e.id === "try");
+    const what = err ? "FAILED: " + err.error : !r.grid.filled() ? "FAILED: it drew nothing" : !r.changed[r.changed.length - 1] ? "FAILED: it changed nothing inside the selection" :
+      r.changed[r.changed.length - 1] + " voxels changed, box " + JSON.stringify(Vox.bounds(r.grid, null).min) + " to " + JSON.stringify(Vox.bounds(r.grid, null).max);
+    console.log("take " + (i + 1) + ": " + what + (err ? "" : "\n  " + picture(path.join(SHOTS, "take" + (i + 1) + ".png"), r.grid, null)));
+  });
+}
+if (["--state", "--push", "--preview"].some(f => process.argv.includes(f))) {
+  // the rest of this file is read first: the commands use what is defined below
+  setImmediate(() => agentCommand().then(() => process.exit(0), e => { console.error(String(e.message || e)); process.exit(1); }));
+}
+const SERVING = !["--state", "--push", "--preview"].some(f => process.argv.includes(f));
 
 const okId = s => typeof s === "string" && /^[a-z0-9][a-z0-9-]{0,40}$/.test(s);
 const core = () => fs.readFileSync(TEMPLATE, "utf8").split("\r").join("").split("//CORE-START")[1].split("//CORE-END")[0];
@@ -252,6 +349,25 @@ async function callOpenAI(p, text, images, schema) {
   return c.message.content || "";
 }
 
+// ---- an agent beside the page ------------------------------------------------------------------------------------------
+// The page tells the server what is open and selected; an agent reads that, and pushes versions the page then shows.
+let live = null, seen = 0, offer = null, offers = 0;
+function state() {
+  if (!live || Date.now() - seen > 5000) return { page: "not open: open http://127.0.0.1:" + PORT + " beside the chat" };
+  return Object.assign({ page: "open" }, live);
+}
+function push(body) {
+  if (typeof body.prompt !== "string" || !body.prompt.trim()) throw new Error("say in \"prompt\" what the person asked for: it becomes the line in the object's list of changes");
+  if (!Array.isArray(body.takes) || !body.takes.length || body.takes.length > 4) throw new Error("give 1 to 4 takes");
+  const s = state();
+  if (s.page !== "open") throw new Error("the page is " + s.page);
+  const fresh = !!body.new || !s.id, takes = body.takes.map(checkTake);
+  if (fresh && takes.some(t => !t.size)) throw new Error("a new object needs \"size\": [w, h, count], each 8 to 96, in every take");
+  if (body.for !== undefined && body.for !== s.rev) throw new Error("the object or the selection changed since you read it: read --state again");
+  offer = { n: ++offers, prompt: body.prompt.trim().slice(0, 300), takes: takes, fresh: fresh };
+  return { takes: takes.length, where: fresh ? "a new object" : s.selection ? "the selection (" + s.selection.label + ") of " + s.id : "all of " + s.id };
+}
+
 // ---- the server ------------------------------------------------------------------------------------------------------
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".md": "text/plain; charset=utf-8" };
 function send(res, code, body, type) {
@@ -311,6 +427,17 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { page: "art/sculpts/" + m[1] + ".html",
         command: "node tools/export.js --out examples/NAME/assets --over assets art/sculpts/" + m[1] + ".html" });
     }
+    if (p === "/api/state" && req.method === "POST") { live = await read(req); seen = Date.now(); return send(res, 200, { ok: true }); }
+    if (p === "/api/state" && req.method === "GET") return send(res, 200, state());
+    if (p === "/api/push" && req.method === "POST") {
+      try { return send(res, 200, push(await read(req))); } catch (e) { return send(res, 409, { error: e.message }); }
+    }
+    // the page asks every second: that is also how the server knows the page is open
+    if (p === "/api/offer" && req.method === "GET") {
+      seen = Date.now();
+      const after = url.searchParams.get("after");
+      return send(res, 200, { n: offers, offer: after !== null && offer && offer.n > +after ? offer : null });
+    }
     if (p === "/api/ask" && req.method === "POST") {
       const request = await read(req);
       if (typeof request.prompt !== "string" || !request.prompt.trim() || !["new", "change"].includes(request.kind)) return send(res, 400, { error: "not a request" });
@@ -340,7 +467,7 @@ const server = http.createServer(async (req, res) => {
     send(res, 500, { error: String(e && e.message || e) });
   }
 });
-server.listen(PORT, "127.0.0.1", () => {
+if (SERVING) server.listen(PORT, "127.0.0.1", () => {
   console.log("sculptor: http://127.0.0.1:" + PORT);
   console.log("requests go to " + chosen().via + (agents().length > 1 ? ". The page can also ask: " + agents().filter(a => a.id !== chosen().id).map(a => a.label).join(", ") : " (tools/sculptor/AGENT.md says how to answer)"));
 });

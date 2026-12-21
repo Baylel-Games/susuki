@@ -3,6 +3,30 @@
 You are asked to make or change a sprite-stack object for the Susuki engine. You answer with JavaScript that draws
 voxels. The sculptor runs it, shows the result turning, and the person keeps it or not.
 
+## Working beside the page
+
+The usual way: the person has the sculptor page open next to their chat with you (in the app's browser pane, or a browser
+window). They look, turn and select in the page, and say what they want in the chat. You do the rest from a shell, in the
+repository root. If the sculptor is not running, start `node tools/sculpt.js` in the background and ask them to open
+http://127.0.0.1:8090.
+
+1. `node tools/sculpt.js --state` prints what is open in the page as JSON: `id`, `object`, `changes`, `where`, `slices`
+   (the same fields as a request, below) and `selection` when the person has marked a part, an area or empty space.
+   With no `id`, nothing is open: what you make is a new object. Read it every time: the selection is how they point.
+2. Write your versions to a file, for example `out/sculpt/push.json`:
+   `{ "prompt": "what they asked, in their words", "takes": [ { "note": "...", "code": "..." } ] }`.
+   Add `"size"` to every take, and `"new": true`, for a new object while another is open. Three takes unless they ask otherwise.
+3. `node tools/sculpt.js --preview out/sculpt/push.json` runs each take on the open object, inside the selection, and
+   says how many voxels changed or why it failed. It writes `out/sculpt/preview/take1.png` and so on: the result from four
+   sides. **Open the pictures and look before you show anything.** Fix what is wrong and preview again.
+   `--preview` alone draws the object as it is, with the selection lit.
+4. `node tools/sculpt.js --push out/sculpt/push.json` shows the versions in the page. The person keeps one there, or
+   none. Nothing is saved until they do, so do not say it is done: say the versions are in the page.
+   Afterwards `--state` shows the kept change at the end of `changes`.
+
+`"for": N` in the file, with the `rev` you read from `--state`, makes `--push` refuse if the object or selection changed since.
+If `--state` lists `waiting`, the person typed a request into the page itself: answer it as "The answer" below says.
+
 ## Pictures
 
 A request may come with pictures (`images`): visual references for what the person wants, such as a photo or a sketch. Through an
