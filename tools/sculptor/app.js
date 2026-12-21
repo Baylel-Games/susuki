@@ -1,18 +1,18 @@
-// The sculptor's page: one object, one prompt box. tools/sculpt.js serves it.
+// The sculptor's page: one object to turn and select on. What to make or change is said to an agent in a chat beside
+// it, and the versions the agent sends are shown here. tools/sculpt.js serves it.
 (function () {
 "use strict";
 var $ = function (id) { return document.getElementById(id); };
-var GOLD = [236, 190, 96], TAKES = 3, BRUSH = 3, MARGIN = 3;
+var GOLD = [236, 190, 96], BRUSH = 3, MARGIN = 3;
 var still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 var S = {
   screen: "start",       // start, object, wait, versions, changes
-  doc: null, grid: null, view: null, turn: 0.6,
+  doc: null, grid: null, view: null, turn: 0.6, tilt: 0.75,   // tilt: 0.75 is the engine's angle, 1 from straight above
   mode: "turn",          // turn, part, area, space
   sel: null,             // { kind, label, mask, part }
   plane: "flat", layer: 0, depth: 0, thick: 6, rect: null,
-  takes: [], asked: null, job: null, list: null,
-  refs: []               // pictures to send with the next request: { type, data (base64), url }
+  takes: [], asked: null, list: null
 };
 
 // ---- talking to the server -------------------------------------------------------------------------------------------
@@ -49,22 +49,21 @@ function replay(doc, extra) {
 // ---- screens ---------------------------------------------------------------------------------------------------------
 function show(screen) {
   S.screen = screen;
-  ["start", "object", "wait", "versions", "changes"].forEach(function (id) { $(id).hidden = id !== screen; });
+  ["start", "object", "versions", "changes"].forEach(function (id) { $(id).hidden = id !== screen; });
   var has = !!S.doc;
   $("slash").hidden = !has || screen === "start"; $("name").textContent = has && screen !== "start" ? S.doc.id : "";
   $("openChanges").hidden = !(has && screen === "object"); $("export").hidden = !(has && (screen === "object" || screen === "changes"));
   $("close").hidden = !(screen === "changes" || screen === "versions");
   $("close").textContent = screen === "versions" ? "Cancel" : "Close";
-  $("ask").hidden = screen === "wait";
-  $("again").hidden = screen !== "versions" || !!(S.asked && S.asked.pushed);
   if (has) { var n = S.doc.changes.filter(function (c) { return !c.off; }).length; $("openChanges").textContent = n + (n === 1 ? " change" : " changes"); }
-  $("text").placeholder = screen === "start" ? "A stone shrine with a tiled roof" : screen === "versions" ? "Not quite? Say what to push further"
-    : S.sel && S.sel.kind === "new" ? "What goes here?" : S.sel ? "What should change here?" : "Change anything";
+  $("chatHint").textContent = screen === "start" ? "ask for an object in the chat beside this page" : screen === "versions" ? "not quite? say in the chat what to push further"
+    : S.sel ? "say in the chat what to do here" : "say in the chat what to change · select first to change only that";
   chip();
   if (screen === "object") { fit(); draw(); }
   if (screen === "changes") changes();
 }
 function chip() {
+  if (S.screen === "object") $("chatHint").textContent = S.sel ? "say in the chat what to do here" : "say in the chat what to change · select first to change only that";
   var on = !!S.sel && (S.screen === "object" || S.screen === "versions");
   $("sel").hidden = !on;
   if (on) $("selName").textContent = S.sel.label;
@@ -75,7 +74,6 @@ function start() {
   S.doc = null; S.sel = null; say("");
   show("start");
   api("GET", "/api/list").then(function (list) {
-    whoList(list);
     S.list = list;
     var box = $("saved"); box.textContent = "";
     list.saved.forEach(function (o) {
@@ -149,6 +147,7 @@ function draw() {
   if (S.sel) { opts.mask = S.sel.mask; opts.dim = true; opts.ghost = GOLD; }
   else if (S.mode === "space") { opts.mask = new Uint8Array(S.grid.rgb.length); opts.dim = true; }
   if (S.mode === "space" && S.plane === "flat") opts.cut = Math.max(S.layer + (S.rect ? S.thick : 0) - 1, S.layer - 1);
+  S.view.tilt(S.tilt);
   paint($("canvas"), S.view, S.view.draw(S.turn, opts));
   overlay();
 }
@@ -214,7 +213,7 @@ function setSpace() {
   if (!box) { S.sel = null; say("That space is already full. Mark somewhere empty."); chip(); return; }
   S.sel = { kind: "new", label: "new space", mask: mask };
   say("new · " + (b[3] - b[0] + 1) + " × " + (b[4] - b[1] + 1) + " × " + (b[5] - b[2] + 1));
-  chip(); $("text").placeholder = "What goes here?";
+  chip();
 }
 
 function setMode(mode) {
@@ -227,10 +226,10 @@ function setMode(mode) {
   $("stage").className = "stage " + (mode === "turn" ? "turn" : "pick");
   if (S.view) { S.view.set(S.grid, mode !== "space"); if (S.screen === "object") fit(); }
   steps();
-  $("hint").textContent = mode === "turn" ? "drag to turn" : mode === "part" ? "click a part: only it will change"
-    : mode === "area" ? "paint over what should change · Alt takes away" : "drag on the plane to mark empty space · arrow keys turn";
+  $("hint").textContent = mode === "turn" ? "drag to turn and tilt" : mode === "part" ? "click a part: only it will change · drag turns"
+    : mode === "area" ? "paint over what should change · Alt takes away · drag beside it to turn" : "drag on the plane to mark empty space · drag beside it to turn";
   chip();
-  if (S.screen === "object") { $("text").placeholder = S.sel && S.sel.kind === "new" ? "What goes here?" : S.sel ? "What should change here?" : "Change anything"; draw(); }
+  if (S.screen === "object") draw();
 }
 function steps() {
   var flat = S.plane === "flat";
@@ -265,19 +264,43 @@ function planeCell(p) {
   c = S.view.wall(p[0], p[1], f[0], wallAt() + (f[1] > 0 ? 0 : 1), S.turn);
   return [Math.max(0, Math.min((f[0] === 1 ? g.w : g.h) - 1, c[0])), Math.max(0, Math.min(g.count - 1, c[1]))];
 }
+// Is the pointer on the plane? Beside it, a drag turns the view instead of marking.
+function onPlane(p) {
+  var g = S.grid, c, f;
+  if (S.plane === "flat") { c = S.view.cell(p[0], p[1], S.layer, S.turn); return c[0] >= 0 && c[1] >= 0 && c[0] < g.w && c[1] < g.h; }
+  f = S.view.facing(S.turn); c = S.view.wall(p[0], p[1], f[0], wallAt() + (f[1] > 0 ? 0 : 1), S.turn);
+  return c[0] >= 0 && c[1] >= 0 && c[0] < (f[0] === 1 ? g.w : g.h) && c[1] < g.count;
+}
+// Turning with an upright plane up: it moves to the side that now faces the viewer.
+function turned(was) {
+  if (S.mode !== "space" || S.plane !== "up") return;
+  var f = S.view.facing(S.turn);
+  if (was && f[0] === was[0] && f[1] === was[1]) return;
+  S.rect = null; S.depth = nearDepth(); steps(); setSpace();
+}
 $("stage").addEventListener("pointerdown", function (e) {
   if (S.screen !== "object") return;
   e.preventDefault(); $("stage").setPointerCapture(e.pointerId);
   var p = at(e);
-  drag = { x: e.clientX, turn: S.turn, moved: false };
+  // a drag moves the view, unless it starts on something the mode marks: the object for Area, the plane for Space
+  var nav = S.mode === "turn" || S.mode === "part" || (S.mode === "area" ? !S.view.under(p[0], p[1]) : !onPlane(p));
+  drag = { x: e.clientX, y: e.clientY, turn: S.turn, tilt: S.tilt, moved: false, nav: nav, facing: S.view.facing(S.turn) };
+  if (nav) return;
   if (S.mode === "area") { dab(p, e); draw(); }
   if (S.mode === "space") { var c = planeCell(p); S.rect = [c[0], c[1], c[0], c[1]]; setSpace(); draw(); }
 });
+$("stage").addEventListener("dblclick", function () { if (S.screen === "object" && S.mode === "turn") { S.tilt = 0.75; draw(); } });
 $("stage").addEventListener("pointermove", function (e) {
   if (!drag) return;
   var p = at(e);
-  if (Math.abs(e.clientX - drag.x) > 3) drag.moved = true;
-  if (S.mode === "turn") S.turn = drag.turn + (e.clientX - drag.x) * 0.012;
+  if (Math.abs(e.clientX - drag.x) > 3 || Math.abs(e.clientY - drag.y) > 3) drag.moved = true;
+  if (drag.nav) {
+    if (!drag.moved) return;
+    S.turn = drag.turn + (e.clientX - drag.x) * 0.012;
+    S.tilt = Math.max(0.3, Math.min(0.96, drag.tilt + (e.clientY - drag.y) * 0.004));
+    turned(drag.facing); drag.facing = S.view.facing(S.turn);
+    return draw();
+  }
   if (S.mode === "area") dab(p, e);
   if (S.mode === "space" && S.rect) { var c = planeCell(p); S.rect[2] = c[0]; S.rect[3] = c[1]; setSpace(); }
   draw();
@@ -291,9 +314,9 @@ $("stage").addEventListener("pointerup", function (e) {
     else if (!name) { S.sel = null; say("This has no named parts here. Use Area to paint what should change."); }
     else { S.sel = { kind: "part", label: name, part: name, mask: Vox.partMask(S.grid, name, MARGIN) }; say("only the " + name + " will change"); }
   }
-  if (S.mode === "area" && S.sel && !Vox.bounds(S.grid, S.sel.mask)) S.sel = null;
+  if (S.mode === "area" && !drag.nav && S.sel && !Vox.bounds(S.grid, S.sel.mask)) S.sel = null;
   drag = null;
-  chip(); $("text").placeholder = S.sel && S.sel.kind === "new" ? "What goes here?" : S.sel ? "What should change here?" : "Change anything";
+  chip();
   draw();
 });
 $("stage").addEventListener("wheel", function (e) {
@@ -302,21 +325,22 @@ $("stage").addEventListener("wheel", function (e) {
 }, { passive: false });
 document.addEventListener("keydown", function (e) {
   if (S.screen !== "object" || e.target.tagName === "INPUT") return;
-  if (e.key === "ArrowLeft" || e.key === "ArrowRight") { S.turn += (e.key === "ArrowLeft" ? -1 : 1) * Math.PI / 12; if (S.mode === "space" && S.plane === "up") { S.rect = null; S.depth = nearDepth(); steps(); setSpace(); } draw(); e.preventDefault(); }
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") { S.turn += (e.key === "ArrowLeft" ? -1 : 1) * Math.PI / 12; turned(null); draw(); e.preventDefault(); }
+  if (e.key === "ArrowUp" || e.key === "ArrowDown") { S.tilt = Math.max(0.3, Math.min(0.96, S.tilt + (e.key === "ArrowUp" ? -0.08 : 0.08))); draw(); e.preventDefault(); }
   if (e.key === "Escape") { S.sel = null; S.rect = null; say(""); chip(); draw(); }
 });
-document.querySelectorAll("[data-mode]").forEach(function (b) { b.onclick = function () { say(""); setMode(b.dataset.mode); }; });
+document.querySelectorAll("[data-mode]").forEach(function (b) { b.onclick = function () { say(""); setMode(b.dataset.mode === S.mode ? "turn" : b.dataset.mode); }; });   // pressing the mode that is on goes back to Turn
 document.querySelectorAll("[data-plane]").forEach(function (b) { b.onclick = function () { S.plane = b.dataset.plane; S.rect = null; S.sel = null; say(""); if (S.plane === "up") S.depth = nearDepth(); setMode("space"); }; });
 document.querySelectorAll("[data-step]").forEach(function (b) { b.onclick = function () { step(b.dataset.step, +b.dataset.by); }; });
-$("selClear").onclick = function () { S.sel = null; S.rect = null; say(""); chip(); if (S.screen === "object") draw(); $("text").focus(); };
+$("selClear").onclick = function () { S.sel = null; S.rect = null; say(""); if (S.screen === "object") { show("object"); } else chip(); };
 window.addEventListener("resize", function () { if (S.screen === "object") { fit(); draw(); } });
 
-// ---- asking ----------------------------------------------------------------------------------------------------------
-function request(prompt) {
-  if (!S.doc) return { kind: "new", prompt: prompt, takes: TAKES };
+// ---- what an agent is told ----------------------------------------------------------------------------------------------------------
+// The open object and what is selected, in the words tools/sculptor/AGENT.md explains.
+function describe() {
   var g = S.grid, sel = S.sel, all = Vox.bounds(g, null);
   var box = sel ? Vox.bounds(g, sel.mask) : all, r = {
-    kind: "change", prompt: prompt, takes: TAKES, object: Vox.describe(g),
+    object: Vox.describe(g),
     changes: S.doc.changes.filter(function (c) { return !c.off; }).map(function (c) {
       return { prompt: c.prompt, where: c.where, code: c.code || "(voxels opened from an art page: there is no code for this line)" };
     }),
@@ -333,63 +357,6 @@ function request(prompt) {
   }
   return r;
 }
-// ---- pictures as references ------------------------------------------------------------------------------------------
-// A picture says what something should look like. It is made smaller here, so that a photo is not sent whole.
-var REF_MAX = 4, REF_SIDE = 1024;
-function addPictures(files) {
-  var list = Array.prototype.filter.call(files || [], function (f) { return /^image\/(png|jpeg|webp|gif)$/.test(f.type); });
-  if (!list.length) return;
-  list.reduce(function (wait, f) {
-    return wait.then(function () {
-      if (S.refs.length >= REF_MAX) { say("At most " + REF_MAX + " pictures."); return; }
-      return createImageBitmap(f).then(function (bmp) {
-        var k = Math.min(1, REF_SIDE / Math.max(bmp.width, bmp.height)), c = document.createElement("canvas");
-        c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
-        var x = c.getContext("2d"); x.imageSmoothingEnabled = k < 1; x.drawImage(bmp, 0, 0, c.width, c.height);
-        var type = f.type === "image/jpeg" ? "image/jpeg" : "image/png", url = c.toDataURL(type, 0.9);
-        S.refs.push({ type: type, data: url.slice(url.indexOf(",") + 1), url: url });
-      });
-    });
-  }, Promise.resolve()).then(showRefs).catch(function () { say("That picture could not be read.", true); });
-}
-function showRefs() {
-  var box = $("refs"); box.textContent = ""; box.hidden = !S.refs.length;
-  S.refs.forEach(function (r, i) {
-    var d = document.createElement("div"); d.className = "ref";
-    var im = document.createElement("img"); im.src = r.url; im.alt = "Reference picture " + (i + 1);
-    var b = document.createElement("button"); b.type = "button"; b.textContent = "×"; b.setAttribute("aria-label", "Remove reference picture " + (i + 1));
-    b.onclick = function () { S.refs.splice(i, 1); showRefs(); };
-    d.appendChild(im); d.appendChild(b); box.appendChild(d);
-  });
-}
-$("attach").onclick = function () { $("file").click(); };
-$("file").onchange = function () { addPictures(this.files); this.value = ""; };
-document.addEventListener("paste", function (e) {
-  var files = e.clipboardData && e.clipboardData.files;
-  if (files && files.length) { e.preventDefault(); addPictures(files); }
-});
-var dragDepth = 0;
-function hasFiles(e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], "Files") >= 0; }
-document.addEventListener("dragenter", function (e) { if (hasFiles(e)) { dragDepth++; document.body.classList.add("drop"); } });
-document.addEventListener("dragleave", function (e) { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("drop"); } });
-document.addEventListener("dragover", function (e) { if (hasFiles(e)) e.preventDefault(); });
-document.addEventListener("drop", function (e) {
-  if (!hasFiles(e)) return;
-  e.preventDefault(); dragDepth = 0; document.body.classList.remove("drop");
-  addPictures(e.dataTransfer.files);
-});
-
-// Who answers: shown only when the server offers more than one.
-function whoList(list) {
-  var sel = $("who"), kept = null;
-  try { kept = localStorage.getItem("sculptor.who"); } catch (e) {}
-  sel.textContent = "";
-  (list.agents || []).forEach(function (a) { var o = document.createElement("option"); o.value = a.id; o.textContent = a.label; sel.appendChild(o); });
-  sel.value = (list.agents || []).some(function (a) { return a.id === kept; }) ? kept : list.agent;
-  $("whoBox").hidden = (list.agents || []).length < 2;
-}
-$("who").onchange = function () { try { localStorage.setItem("sculptor.who", this.value); } catch (e) {} };
-
 // ---- an agent beside the page ------------------------------------------------------------------------------------------
 // The server is told what is open and selected whenever that changes, so an agent in a chat beside this page can read
 // it (node tools/sculpt.js --state). Versions it pushes arrive here and are shown like any others.
@@ -402,7 +369,7 @@ function tell() {
   told = sig; rev++;
   var body = { rev: rev, screen: S.screen, id: d ? d.id : null };
   if (d) {
-    var r = request("");
+    var r = describe();
     body.object = r.object; body.changes = r.changes; body.where = r.where; body.slices = r.slices;
     if (sel) { body.selection = { kind: sel.kind, label: sel.label, voxels: count(sel.mask) }; body.mask = Vox.maskText(sel.mask); }
   }
@@ -411,46 +378,19 @@ function tell() {
 }
 function listen() {
   api("GET", "/api/offer" + (offerN === null ? "" : "?after=" + offerN)).then(function (j) {
+    if (!j.known) told = "";   // the server was started again: tell it what is open
     var o = j.offer; offerN = o ? o.n : offerN === null ? j.n : offerN;
     if (!o) return;
-    S.job = null;
     if (o.fresh) { S.doc = null; S.sel = null; S.rect = null; }
     else if (!S.doc) return;
-    S.asked = { prompt: o.prompt, sel: S.sel, isNew: !S.doc, refs: [], pushed: true };
+    if (o.part && !o.fresh) S.sel = { kind: "part", label: o.part.name, part: o.part.name, mask: Vox.partMask(S.grid, o.part.name, o.part.grow) };
+    S.asked = { prompt: o.prompt, sel: S.sel };
     say("");
     return versions(o.takes);
   }).catch(function () {});
 }
 setInterval(tell, 300);
 setInterval(listen, 1000);
-
-function ask(prompt, refs) {
-  refs = refs || [];
-  var asked = { prompt: prompt, sel: S.sel, isNew: !S.doc, refs: refs };
-  say("");
-  var req = request(prompt);
-  if (refs.length) req.images = refs.map(function (r) { return { type: r.type, data: r.data }; });
-  if ($("who").value) req.provider = $("who").value;
-  api("POST", "/api/ask", req).then(function (j) {
-    S.job = j.id; S.asked = asked;
-    $("waitText").innerHTML = ""; $("waitText").appendChild(document.createTextNode("Making " + TAKES + " versions"));
-    var dots = document.createElement("span"); dots.className = "dots"; $("waitText").appendChild(dots);
-    $("waitVia").textContent = "asked " + j.via;
-    show("wait");
-    poll(j.id);
-  }).catch(fail);
-}
-function poll(id) {
-  if (S.job !== id) return;
-  api("GET", "/api/ask/" + id).then(function (j) {
-    if (S.job !== id) return;
-    if (j.status === "waiting") return void setTimeout(function () { poll(id); }, 1000);
-    S.job = null;
-    if (j.status !== "done") { show(S.doc ? "object" : "start"); return fail(j.error || "no answer"); }
-    return versions(j.takes);
-  }).catch(function (e) { S.job = null; show(S.doc ? "object" : "start"); fail(e); });
-}
-$("cancel").onclick = function () { S.job = null; show(S.doc ? "object" : "start"); };
 
 // ---- versions --------------------------------------------------------------------------------------------------------
 function versions(takes) {
@@ -507,7 +447,6 @@ function keepTake(t) {
     if (first && S.list) S.list.saved.push({ id: doc.id });
   }).catch(fail);
 }
-$("again").onclick = function () { if (S.asked) { S.sel = S.asked.sel; ask(S.asked.prompt, S.asked.refs); } };
 
 // ---- changes ---------------------------------------------------------------------------------------------------------
 function changes() {
@@ -529,24 +468,13 @@ function changes() {
 }
 $("openChanges").onclick = function () { show("changes"); };
 $("close").onclick = function () { S.sel = S.screen === "versions" && S.asked ? S.asked.sel : S.sel; show(S.doc ? "object" : "start"); };
-$("home").onclick = function () { S.job = null; start(); };
+$("home").onclick = start;
 $("export").onclick = function () {
   api("POST", "/api/export/" + S.doc.id, { doc: S.doc, baked: Vox.bake(S.grid) }).then(function (j) {
     var el = $("say"); el.className = "mono"; el.textContent = "Wrote " + j.page + ". To put it in a game: ";
     var code = document.createElement("code"); code.textContent = j.command; el.appendChild(code);
   }).catch(fail);
 };
-
-$("ask").addEventListener("submit", function (e) {
-  e.preventDefault();
-  var text = $("text").value.trim();
-  if (!text || S.screen === "wait") return;
-  var refs = S.refs;
-  if (S.screen === "versions") { S.sel = S.asked.sel; text = S.asked.prompt + ". " + text; refs = S.asked.refs.concat(refs).slice(0, REF_MAX); }
-  if (S.screen === "changes") S.sel = null;
-  $("text").value = ""; S.refs = []; showRefs();
-  ask(text, refs);
-});
 
 start();
 })();

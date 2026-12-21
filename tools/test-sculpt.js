@@ -47,7 +47,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sculpt-"));
 try {
   const src = fs.readFileSync(path.join(__dirname, "sculpt.js"), "utf8");
   // the server's own function, taken out of its file so that no server starts
-  const body = src.slice(src.indexOf("function exportPage"), src.indexOf("// ---- asking an agent"));
+  const body = src.slice(src.indexOf("function exportPage"), src.indexOf("// ---- an agent beside the page"));
   const exportPage = new Function("fs", "Vox", "TEMPLATE", body + "\nreturn exportPage;")(fs, Vox, path.join(__dirname, "..", "art", "field-objects.html"));
   const page = path.join(tmp, "test-post.html");
   fs.writeFileSync(page, exportPage(doc, Vox.bake(before)));

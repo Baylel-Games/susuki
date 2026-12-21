@@ -61,7 +61,7 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
 | `src/tiles.rs` | The ground's tile layer. `assets/tiles/ground.png` and `levels/tiles.json` are its demo, made by `node tools/make-tiles.js` |
 | `src/shaders/slabs.wgsl`, `see_through.wgsl` | Tinted, see-through and tilted objects; appended to `slices` and `light` |
 | `levels/field.json` | The field's level: objects, lights, wind, marks, walls |
-| `tools/sculpt.js`, `tools/sculptor/` | The sculptor: a local page where a person asks for an object in words, picks one of three versions, and marks a part, an area or empty space to change only that. `tools/sculptor/AGENT.md` says how an agent answers its requests |
+| `tools/sculpt.js`, `tools/sculptor/` | The sculptor: a local page where a person turns an object and marks a part, an area or empty space, while the agent in the chat beside it writes the versions they choose from. `tools/sculptor/AGENT.md` says how |
 | `art/*.html` | Objects drawn as code. `assets/` is made from these: do not edit it by hand |
 | `web/` | The site. `web/pkg` and `web/img` are built |
 
@@ -170,7 +170,7 @@ node tools/build-web.js                             # builds the games into web/
 node tools/serve-web.js                             # then open http://localhost:8080
 node tools/build-lab.js                             # the test page: then open http://localhost:8080/lab.html
 node tools/test-lab.js                              # runs the test page in a hidden Chrome: PASS/FAIL, exit code 1 on a failure
-node tools/sculpt.js                                # the sculptor: then open http://127.0.0.1:8090. Asks Claude (ANTHROPIC_API_KEY) or OpenAI (OPENAI_API_KEY), else a coding agent: --pending lists what waits
+node tools/sculpt.js                                # the sculptor: then open http://127.0.0.1:8090 beside the chat
 node tools/sculpt.js --state                        # beside the open page: what is open and selected. Then --preview FILE and --push FILE (tools/sculptor/AGENT.md)
 node tools/test-sculpt.js                           # the sculptor's object model and export, no browser: PASS/FAIL
 ```

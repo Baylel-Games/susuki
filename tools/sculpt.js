@@ -2,43 +2,24 @@
 // The sculptor: make and change sprite-stack objects by asking for them.
 //
 //   node tools/sculpt.js [--port 8090]      then open http://127.0.0.1:8090
-//   node tools/sculpt.js --pending          lists the requests that wait for an agent
 //   node tools/sculpt.js --state            for an agent beside the page: what is open and what is selected
 //   node tools/sculpt.js --preview [FILE]   pictures of the open object, or of what the takes in FILE would make
 //   node tools/sculpt.js --push FILE        shows the takes in FILE in the page, for the person to keep one
 //
-// The page (tools/sculptor/) shows one object and one prompt box. A request goes to an agent, which answers with code
-// that draws voxels (tools/sculptor/AGENT.md says how). Who the agent is:
-//   - with ANTHROPIC_API_KEY set, the Claude API (SCULPT_MODEL names another model than claude-opus-5-5);
-//   - with OPENAI_API_KEY set, the OpenAI API (SCULPT_OPENAI_MODEL names another model than gpt-5.5);
-//   - always, any coding agent that watches out/sculpt/requests/: each request is a JSON file there, and the answer
-//     is a file beside it. The page waits until the answer is there.
-// With more than one of these the page shows a switch. --provider claude|openai|files (or SCULPT_PROVIDER) says who is
-// asked first. A request can carry up to 4 pictures as visual references.
+// The page (tools/sculptor/) shows one object: a person turns it and marks what should change. They ask for things in a
+// chat with a coding agent beside the page. The agent reads what is open and selected (--state), writes code that draws
+// voxels (tools/sculptor/AGENT.md says how), looks at the result (--preview) and shows versions in the page (--push).
 // Objects are saved as art/sculpts/<id>.json and exported as art/sculpts/<id>.html, a page tools/export.js reads.
 // Needs only Node (no packages). Listens on this machine only.
 const http = require("http"), fs = require("fs"), path = require("path");
 const Vox = require("./sculptor/vox.js");
 
-const ROOT = path.join(__dirname, ".."), PAGE = path.join(__dirname, "sculptor"), SAVED = path.join(ROOT, "art", "sculpts");
-const QUEUE = path.join(ROOT, "out", "sculpt", "requests"), ART = path.join(ROOT, "art");
-const WANTED = (process.argv.includes("--provider") ? process.argv[process.argv.indexOf("--provider") + 1] : process.env.SCULPT_PROVIDER) || "";
-const BRIEF = fs.readFileSync(path.join(PAGE, "AGENT.md"), "utf8");
+const ROOT = path.join(__dirname, ".."), PAGE = path.join(__dirname, "sculptor"), SAVED = path.join(ROOT, "art", "sculpts"), ART = path.join(ROOT, "art");
 const ROOM = 4;
 const TEMPLATE = path.join(ART, "field-objects.html");   // its renderer is the one every page carries
 
-function pending() {
-  if (!fs.existsSync(QUEUE)) return [];
-  return fs.readdirSync(QUEUE).filter(f => /^[a-z0-9-]+\.json$/.test(f) && !f.endsWith(".answer.json") &&
-    !fs.existsSync(path.join(QUEUE, f.replace(/\.json$/, ".answer.json")))).map(f => path.join(QUEUE, f));
-}
-if (process.argv.includes("--pending")) {
-  const list = pending();
-  if (!list.length) console.log("nothing waits");
-  list.forEach(f => { const r = JSON.parse(fs.readFileSync(f, "utf8")); console.log(f + "\n  " + r.kind + ", " + r.takes + " takes: " + r.prompt); });
-  if (list.length) console.log("\nHow to answer: tools/sculptor/AGENT.md");
-  process.exit(0);
-}
+const unknown = process.argv.slice(2).find(f => f.startsWith("--") && !["--port", "--state", "--preview", "--push"].includes(f));
+if (unknown) { console.error("sculpt.js does not know " + unknown + ". It takes --port N, --state, --preview [FILE] and --push FILE."); process.exit(1); }
 const portAt = process.argv.indexOf("--port"), PORT = portAt > 0 ? +process.argv[portAt + 1] : 8090;
 
 // ---- for an agent working beside the page ------------------------------------------------------------------------------
@@ -100,8 +81,6 @@ async function agentCommand() {
   if (process.argv.includes("--state")) {
     const s = await tell("GET", "/api/state");
     delete s.mask;
-    s.waiting = pending().map(f => ({ answer: f.replace(/\.json$/, ".answer.json"), request: JSON.parse(fs.readFileSync(f, "utf8")) }));
-    if (!s.waiting.length) delete s.waiting;
     return console.log(JSON.stringify(s, null, 1));
   }
   const s = await tell("GET", "/api/state");
@@ -117,12 +96,13 @@ async function agentCommand() {
     doc = await tell("GET", "/api/sculpt/" + s.id);
     base = Vox.replay(doc).grid;
     if (s.mask) mask = Vox.maskFrom(s.mask, base);
+    if (a && a.part !== undefined) mask = Vox.partMask(base, a.part, Math.max(0, Math.min(8, a.grow === undefined ? 3 : a.grow | 0)));
   }
   if (!a) return console.log(picture(path.join(SHOTS, "now.png"), base, mask) + "  the open object from four sides" + (mask ? ", the selection lit" : ""));
   a.takes.forEach((t, i) => {
     t = checkTake(t);
     const size = t.size || [48, 48, 48], d = fresh ? { w: size[0], h: size[1], count: size[2], changes: [] } : doc;
-    const change = { id: "try", code: t.code }; if (mask) change.mask = s.mask;
+    const change = { id: "try", code: t.code }; if (mask) change.mask = Vox.maskText(mask);
     const r = Vox.replay(d, [change]), err = r.errors.find(e => e.id === "try");
     const what = err ? "FAILED: " + err.error : !r.grid.filled() ? "FAILED: it drew nothing" : !r.changed[r.changed.length - 1] ? "FAILED: it changed nothing inside the selection" :
       r.changed[r.changed.length - 1] + " voxels changed, box " + JSON.stringify(Vox.bounds(r.grid, null).min) + " to " + JSON.stringify(Vox.bounds(r.grid, null).max);
@@ -232,126 +212,15 @@ function exportPage(doc, baked) {
   return html.slice(0, at) + "var OBJECTS = [\n  {\n    " + fields + ",\n    build: " + build + ",\n    paints: [" + paint + "]\n  }" + html.slice(end);
 }
 
-// ---- asking an agent -------------------------------------------------------------------------------------------------
-const jobs = {};   // request id -> { status, takes, error, via }
-
-// Who can answer. A provider is offered when its key is set; a coding agent that watches the request files always is.
-const PROVIDERS = {
-  claude: { label: "Claude", key: "ANTHROPIC_API_KEY", model: process.env.SCULPT_MODEL || "claude-opus-5-5", call: callClaude },
-  openai: { label: "OpenAI", key: "OPENAI_API_KEY", model: process.env.SCULPT_OPENAI_MODEL || "gpt-5.5", call: callOpenAI }
-};
-function agents() {
-  const list = Object.keys(PROVIDERS).filter(id => process.env[PROVIDERS[id].key]).map(id => ({ id: id, label: PROVIDERS[id].label, via: "the " + PROVIDERS[id].label + " API (" + PROVIDERS[id].model + ")" }));
-  list.push({ id: "files", label: "Coding agent", via: "a coding agent watching out/sculpt/requests" });
-  return list;
-}
-// --provider NAME or SCULPT_PROVIDER chooses who is asked when the page does not say; otherwise the first with a key.
-function chosen(id) {
-  const list = agents();
-  return list.find(a => a.id === id) || list.find(a => a.id === WANTED) || list[0];
-}
-
-const KINDS = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
-// Pictures sent with a request as references: what it should look like, never what to do.
-function pictures(list) {
-  if (list === undefined) return [];
-  if (!Array.isArray(list) || list.length > 4) throw new Error("at most 4 pictures");
-  return list.map(p => {
-    if (!p || !KINDS[p.type] || typeof p.data !== "string" || p.data.length > 7 << 20 || !/^[A-Za-z0-9+/]+=*$/.test(p.data)) throw new Error("a picture must be a PNG, JPEG, WebP or GIF under 5 MB");
-    return { type: p.type, data: p.data };
-  });
-}
-
-function ask(rid, request, who, images) {
-  if (who.id !== "files") return askApi(rid, request, who, images);
-  fs.mkdirSync(QUEUE, { recursive: true });
-  const file = path.join(QUEUE, rid + ".json");
-  // pictures become files beside the request, for the agent to open
-  if (images.length) request.images = images.map((p, i) => {
-    const name = rid + ".ref" + (i + 1) + "." + KINDS[p.type];
-    fs.writeFileSync(path.join(QUEUE, name), Buffer.from(p.data, "base64"));
-    return name;
-  });
-  fs.writeFileSync(file, JSON.stringify(Object.assign({ how: "tools/sculptor/AGENT.md says how to answer. Write " + rid + ".answer.json beside this file." }, request), null, 1));
-  jobs[rid] = { status: "waiting", via: who.via, file: file };
-  console.log("request " + rid + " waits for an agent: " + request.prompt);
-}
-function poll(rid) {
-  const job = jobs[rid];
-  if (!job) return { status: "error", error: "no such request" };
-  if (job.status === "waiting" && job.file) {
-    const answer = job.file.replace(/\.json$/, ".answer.json");
-    if (fs.existsSync(answer)) {
-      try {
-        const a = JSON.parse(fs.readFileSync(answer, "utf8"));
-        if (!Array.isArray(a.takes) || !a.takes.length) throw new Error("the answer has no takes");
-        job.takes = a.takes.map(checkTake); job.status = "done";
-      } catch (e) { job.status = "error"; job.error = "the answer could not be read: " + e.message; }
-    }
-  }
-  return { status: job.status, takes: job.takes, error: job.error, via: job.via };
-}
+// ---- an agent beside the page ------------------------------------------------------------------------------------------
+// The page tells the server what is open and selected; an agent reads that, and pushes versions the page then shows.
+let live = null, seen = 0, offer = null, offers = 0;
 function checkTake(t) {
   if (!t || typeof t.code !== "string" || !t.code.trim()) throw new Error("a take has no code");
   const out = { note: String(t.note || "").slice(0, 200), code: t.code };
   if (Array.isArray(t.size) && t.size.length === 3 && t.size.every(n => Number.isInteger(n) && n >= 8 && n <= 96)) out.size = t.size;
   return out;
 }
-
-// One call a take, at the same time: three independent answers differ more than three asked for in one.
-const ANGLES = ["", "Take another reading of the words than the obvious one.", "Go for a bolder silhouette than you first would."];
-async function askApi(rid, request, who, images) {
-  const job = jobs[rid] = { status: "waiting", via: who.via };
-  const p = PROVIDERS[who.id], fresh = request.kind === "new";
-  // every field is required: OpenAI's strict mode asks for that, and a new object needs its size anyway
-  const schema = { type: "object", additionalProperties: false, required: fresh ? ["note", "code", "size"] : ["note", "code"],
-    properties: Object.assign({ note: { type: "string" }, code: { type: "string" } }, fresh ? { size: { type: "array", items: { type: "integer" } } } : {}) };
-  if (images.length) request.images = images.length + (images.length === 1 ? " picture is" : " pictures are") + " attached as a visual reference";
-  const one = async n => {
-    const text = JSON.stringify(Object.assign({}, request, { takes: 1 })) +
-      "\n\nAnswer with one take as a JSON object: note, code" + (fresh ? ", size" : "") + ". " + ANGLES[n % ANGLES.length];
-    return checkTake(JSON.parse(await p.call(p, text, images, schema)));
-  };
-  const done = await Promise.allSettled(Array.from({ length: request.takes }, (_, n) => one(n)));
-  job.takes = done.filter(d => d.status === "fulfilled").map(d => d.value);
-  if (job.takes.length) job.status = "done";
-  else { job.status = "error"; job.error = String(done[0].reason && done[0].reason.message || done[0].reason); }
-}
-async function post(url, headers, body) {
-  const res = await fetch(url, { method: "POST", headers: Object.assign({ "content-type": "application/json" }, headers), body: JSON.stringify(body), signal: AbortSignal.timeout(600000) });
-  const msg = await res.json();
-  if (!res.ok) throw new Error((msg.error && msg.error.message) || "the API answered " + res.status);
-  return msg;
-}
-async function callClaude(p, text, images, schema) {
-  const msg = await post("https://api.anthropic.com/v1/messages",
-    { "x-api-key": process.env[p.key], "anthropic-version": "2026-10-21", "anthropic-beta": "server-side-fallback-2026-07-01" }, {
-      model: p.model, max_tokens: 16000, system: BRIEF,
-      output_config: { effort: "medium", format: { type: "json_schema", schema: schema } },
-      fallbacks: "default",
-      messages: [{ role: "user", content: images.map(i => ({ type: "image", source: { type: "base64", media_type: i.type, data: i.data } })).concat([{ type: "text", text: text }]) }]
-    });
-  if (msg.stop_reason === "refusal") throw new Error("the model declined this request");
-  if (msg.stop_reason === "max_tokens") throw new Error("the answer was cut off");
-  return (msg.content || []).filter(b => b.type === "text").map(b => b.text).join("");
-}
-async function callOpenAI(p, text, images, schema) {
-  const msg = await post("https://api.openai.com/v1/chat/completions", { authorization: "Bearer " + process.env[p.key] }, {
-    model: p.model, max_completion_tokens: 32000,
-    response_format: { type: "json_schema", json_schema: { name: "take", strict: true, schema: schema } },
-    messages: [{ role: "system", content: BRIEF },
-      { role: "user", content: images.map(i => ({ type: "image_url", image_url: { url: "data:" + i.type + ";base64," + i.data } })).concat([{ type: "text", text: text }]) }]
-  });
-  const c = msg.choices && msg.choices[0];
-  if (!c) throw new Error("the API sent no answer");
-  if (c.message.refusal) throw new Error("the model declined this request");
-  if (c.finish_reason === "length") throw new Error("the answer was cut off");
-  return c.message.content || "";
-}
-
-// ---- an agent beside the page ------------------------------------------------------------------------------------------
-// The page tells the server what is open and selected; an agent reads that, and pushes versions the page then shows.
-let live = null, seen = 0, offer = null, offers = 0;
 function state() {
   if (!live || Date.now() - seen > 5000) return { page: "not open: open http://127.0.0.1:" + PORT + " beside the chat" };
   return Object.assign({ page: "open" }, live);
@@ -364,8 +233,14 @@ function push(body) {
   const fresh = !!body.new || !s.id, takes = body.takes.map(checkTake);
   if (fresh && takes.some(t => !t.size)) throw new Error("a new object needs \"size\": [w, h, count], each 8 to 96, in every take");
   if (body.for !== undefined && body.for !== s.rev) throw new Error("the object or the selection changed since you read it: read --state again");
-  offer = { n: ++offers, prompt: body.prompt.trim().slice(0, 300), takes: takes, fresh: fresh };
-  return { takes: takes.length, where: fresh ? "a new object" : s.selection ? "the selection (" + s.selection.label + ") of " + s.id : "all of " + s.id };
+  // "part": the agent names the part to change itself, when the person named it in words instead of selecting it
+  let part = null;
+  if (body.part !== undefined && !fresh) {
+    if (!((s.object || {}).parts || []).some(p => p.name === body.part)) throw new Error("the object has no part called " + JSON.stringify(body.part));
+    part = { name: body.part, grow: Math.max(0, Math.min(8, body.grow === undefined ? 3 : body.grow | 0)) };
+  }
+  offer = { n: ++offers, prompt: body.prompt.trim().slice(0, 300), takes: takes, fresh: fresh, part: part };
+  return { takes: takes.length, where: fresh ? "a new object" : part ? "the " + part.name + " of " + s.id : s.selection ? "the selection (" + s.selection.label + ") of " + s.id : "all of " + s.id };
 }
 
 // ---- the server ------------------------------------------------------------------------------------------------------
@@ -401,7 +276,7 @@ const server = http.createServer(async (req, res) => {
         const d = JSON.parse(fs.readFileSync(path.join(SAVED, f), "utf8"));
         return { id: d.id, name: d.name, changes: (d.changes || []).length };
       }) : [];
-      return send(res, 200, { saved: saved, art: artList(), agents: agents().map(a => ({ id: a.id, label: a.label })), agent: chosen().id });
+      return send(res, 200, { saved: saved, art: artList() });
     }
     if (p === "/api/art" && req.method === "GET") return send(res, 200, artOpen(url.searchParams.get("page") || "", url.searchParams.get("id") || ""));
     let m = p.match(/^\/api\/sculpt\/([^/]+)$/);
@@ -436,23 +311,8 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/offer" && req.method === "GET") {
       seen = Date.now();
       const after = url.searchParams.get("after");
-      return send(res, 200, { n: offers, offer: after !== null && offer && offer.n > +after ? offer : null });
+      return send(res, 200, { n: offers, known: !!live, offer: after !== null && offer && offer.n > +after ? offer : null });
     }
-    if (p === "/api/ask" && req.method === "POST") {
-      const request = await read(req);
-      if (typeof request.prompt !== "string" || !request.prompt.trim() || !["new", "change"].includes(request.kind)) return send(res, 400, { error: "not a request" });
-      request.takes = Math.max(1, Math.min(4, request.takes | 0 || 3));
-      const rid = Date.now().toString(36) + "-" + Math.floor(Math.random() * 1e6).toString(36);
-      let images;
-      try { images = pictures(request.images); } catch (e) { return send(res, 400, { error: e.message }); }
-      const who = chosen(request.provider);
-      delete request.images; delete request.provider;
-      ask(rid, request, who, images);
-      return send(res, 200, { id: rid, via: jobs[rid].via });
-    }
-    m = p.match(/^\/api\/ask\/([a-z0-9-]+)$/);
-    if (m && req.method === "GET") return send(res, 200, poll(m[1]));
-
     if (req.method !== "GET") return send(res, 405, { error: "no" });
     if (p === "/core.js") {
       return send(res, 200, "window.Core = (function () {\n" + core() + "\nreturn { set: function (w, h, c, v) { W = w; H = h; COUNT = c; VIEW = v; }," +
@@ -469,5 +329,4 @@ const server = http.createServer(async (req, res) => {
 });
 if (SERVING) server.listen(PORT, "127.0.0.1", () => {
   console.log("sculptor: http://127.0.0.1:" + PORT);
-  console.log("requests go to " + chosen().via + (agents().length > 1 ? ". The page can also ask: " + agents().filter(a => a.id !== chosen().id).map(a => a.label).join(", ") : " (tools/sculptor/AGENT.md says how to answer)"));
 });

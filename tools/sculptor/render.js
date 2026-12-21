@@ -4,6 +4,10 @@
 (function () {
 "use strict";
 var SQUASH = 0.75;   // the engine's camera looks down at 48.6 degrees: sin of that
+// The view can be tilted away from the engine's angle to look at an object from above or from the side: `squash` is how
+// flat a slice is drawn (1 from straight above), and `step` how far apart slices are, 1 px at the engine's angle.
+var FLAT = 0.3, STEEP = 0.96, RISE = Math.sqrt(1 - SQUASH * SQUASH);
+function stepAt(squash) { return Math.sqrt(1 - squash * squash) / RISE; }
 
 function View(grid, tight) {
   this.set(grid, tight);
@@ -16,24 +20,33 @@ View.prototype.set = function (grid, tight) {
     var hw = Math.floor(g.w / 2), hh = Math.floor(g.h / 2), rx = Math.max(hw - b.min[0], b.max[0] + 1 - hw), ry = Math.max(hh - b.min[1], b.max[1] + 1 - hh);
     reach = Math.ceil(2 * Math.sqrt(rx * rx + ry * ry)); tall = b.max[2] + 1;
   }
-  this.size = reach + tall + 10;
+  // room for the tallest the object gets at any tilt, so that the picture does not change size while it is tilted
+  var most = reach;
+  for (var q = FLAT; q <= STEEP + 0.001; q += 0.03) most = Math.max(most, reach * q + tall * stepAt(q));
+  this.size = Math.ceil(most) + 10;
   this.size += this.size & 1;
   this.px = this.size / 2;
-  this.py = Math.round(this.size / 2 + tall / 2 + 1);
+  this.tall = tall;
+  this.tilt(this.squash || SQUASH);
   this.buf = new Uint8ClampedArray(this.size * this.size * 4);
   this.height = new Uint16Array(this.size * this.size);
   this.pick = new Int32Array(this.size * this.size);
   // the sheet's colours, for the light pass to know which glow
   this.sheet = { emissive: g.emissive.map(function (c) { return [c >>> 16 & 255, c >>> 8 & 255, c & 255]; }), emSet: null };
 };
+View.prototype.tilt = function (squash) {
+  this.squash = Math.max(FLAT, Math.min(STEEP, squash));
+  this.step = stepAt(this.squash);
+  this.py = Math.round(this.size / 2 + this.tall * this.step / 2 + 1);
+};
 // Where a point of the box lands on the picture. x, y, z are voxel coordinates and need not be whole.
 View.prototype.project = function (x, y, z, turn) {
   var g = this.grid, dx = x - Math.floor(g.w / 2), dy = y - Math.floor(g.h / 2), c = Math.cos(turn), s = Math.sin(turn);
-  return [this.px + dx * c - dy * s, this.py - z + (dx * s + dy * c) * SQUASH];
+  return [this.px + dx * c - dy * s, this.py - z * this.step + (dx * s + dy * c) * this.squash];
 };
 // The voxel column a pixel of the picture looks at, on the slice z.
 View.prototype.cell = function (sx, sy, z, turn) {
-  var g = this.grid, c = Math.cos(turn), s = Math.sin(turn), ex = sx - this.px, ey = (sy - (this.py - z)) / SQUASH;
+  var g = this.grid, c = Math.cos(turn), s = Math.sin(turn), ex = sx - this.px, ey = (sy - (this.py - z * this.step)) / this.squash;
   return [Math.floor(ex * c + ey * s + Math.floor(g.w / 2)), Math.floor(-ex * s + ey * c + Math.floor(g.h / 2))];
 };
 // Which of the box's four sides faces the viewer: [axis, sign]. axis 0 is x, 1 is y; sign 1 means the high side.
@@ -46,7 +59,7 @@ View.prototype.wall = function (sx, sy, axis, at, turn) {
   var g = this.grid, c = Math.cos(turn), s = Math.sin(turn), ex = sx - this.px, hw = Math.floor(g.w / 2), hh = Math.floor(g.h / 2), dx, dy;
   if (axis === 1) { dy = at - hh; dx = (ex + dy * s) / c; }
   else { dx = at - hw; dy = (dx * c - ex) / s; }
-  var z = this.py + (dx * s + dy * c) * SQUASH - sy;
+  var z = (this.py + (dx * s + dy * c) * this.squash - sy) / this.step;
   return [Math.floor(axis === 1 ? dx + hw : dy + hh), Math.floor(z)];
 };
 
@@ -60,10 +73,12 @@ View.prototype.draw = function (turn, opts) {
   var R = Math.ceil(Math.sqrt(g.w * g.w + g.h * g.h) / 2) + 1, top = opts.cut === undefined ? g.count - 1 : Math.min(g.count - 1, opts.cut);
   var mask = opts.mask, ghost = opts.ghost, ghosts = ghost ? new Uint8Array(n * n) : null;
   var x0 = Math.max(0, Math.floor(px - R)), x1 = Math.min(n - 1, Math.ceil(px + R));
-  for (var z = 0; z < g.count; z++) {
-    var cy = this.py - z, y0 = Math.max(0, Math.floor(cy - R * SQUASH)), y1 = Math.min(n - 1, Math.ceil(cy + R * SQUASH)), base = z * g.w * g.h;
+  var SQ = this.squash, step = this.step;
+  // tilted toward the side, slices are more than 1 px apart: a slice is then drawn on every row up to the next one
+  for (var z = 0; z < g.count; z++) for (var row = Math.round(z * step), last = Math.max(row, Math.round((z + 1) * step) - 1); row <= last; row++) {
+    var cy = this.py - row, y0 = Math.max(0, Math.floor(cy - R * SQ)), y1 = Math.min(n - 1, Math.ceil(cy + R * SQ)), base = z * g.w * g.h;
     for (var y = y0; y <= y1; y++) {
-      var ey = (y + 0.5 - cy) / SQUASH;
+      var ey = (y + 0.5 - cy) / SQ;
       for (var x = x0; x <= x1; x++) {
         var ex = x + 0.5 - px, vx = Math.floor(ex * c + ey * s + hw), vy = Math.floor(-ex * s + ey * c + hh);
         if (vx < 0 || vy < 0 || vx >= g.w || vy >= g.h) continue;
