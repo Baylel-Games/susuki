@@ -7,8 +7,11 @@
 // The page (tools/sculptor/) shows one object and one prompt box. A request goes to an agent, which answers with code
 // that draws voxels (tools/sculptor/AGENT.md says how). Who the agent is:
 //   - with ANTHROPIC_API_KEY set, the Claude API (SCULPT_MODEL names another model than claude-opus-5-5);
-//   - otherwise any coding agent that watches out/sculpt/requests/: each request is a JSON file there, and the answer
+//   - with OPENAI_API_KEY set, the OpenAI API (SCULPT_OPENAI_MODEL names another model than gpt-5.5);
+//   - always, any coding agent that watches out/sculpt/requests/: each request is a JSON file there, and the answer
 //     is a file beside it. The page waits until the answer is there.
+// With more than one of these the page shows a switch. --provider claude|openai|files (or SCULPT_PROVIDER) says who is
+// asked first. A request can carry up to 4 pictures as visual references.
 // Objects are saved as art/sculpts/<id>.json and exported as art/sculpts/<id>.html, a page tools/export.js reads.
 // Needs only Node (no packages). Listens on this machine only.
 const http = require("http"), fs = require("fs"), path = require("path");
@@ -16,7 +19,7 @@ const Vox = require("./sculptor/vox.js");
 
 const ROOT = path.join(__dirname, ".."), PAGE = path.join(__dirname, "sculptor"), SAVED = path.join(ROOT, "art", "sculpts");
 const QUEUE = path.join(ROOT, "out", "sculpt", "requests"), ART = path.join(ROOT, "art");
-const MODEL = process.env.SCULPT_MODEL || "claude-opus-5-5";
+const WANTED = (process.argv.includes("--provider") ? process.argv[process.argv.indexOf("--provider") + 1] : process.env.SCULPT_PROVIDER) || "";
 const BRIEF = fs.readFileSync(path.join(PAGE, "AGENT.md"), "utf8");
 const ROOM = 4;
 const TEMPLATE = path.join(ART, "field-objects.html");   // its renderer is the one every page carries
@@ -135,12 +138,45 @@ function exportPage(doc, baked) {
 // ---- asking an agent -------------------------------------------------------------------------------------------------
 const jobs = {};   // request id -> { status, takes, error, via }
 
-function ask(rid, request) {
-  if (process.env.ANTHROPIC_API_KEY) return askApi(rid, request);
+// Who can answer. A provider is offered when its key is set; a coding agent that watches the request files always is.
+const PROVIDERS = {
+  claude: { label: "Claude", key: "ANTHROPIC_API_KEY", model: process.env.SCULPT_MODEL || "claude-opus-5-5", call: callClaude },
+  openai: { label: "OpenAI", key: "OPENAI_API_KEY", model: process.env.SCULPT_OPENAI_MODEL || "gpt-5.5", call: callOpenAI }
+};
+function agents() {
+  const list = Object.keys(PROVIDERS).filter(id => process.env[PROVIDERS[id].key]).map(id => ({ id: id, label: PROVIDERS[id].label, via: "the " + PROVIDERS[id].label + " API (" + PROVIDERS[id].model + ")" }));
+  list.push({ id: "files", label: "Coding agent", via: "a coding agent watching out/sculpt/requests" });
+  return list;
+}
+// --provider NAME or SCULPT_PROVIDER chooses who is asked when the page does not say; otherwise the first with a key.
+function chosen(id) {
+  const list = agents();
+  return list.find(a => a.id === id) || list.find(a => a.id === WANTED) || list[0];
+}
+
+const KINDS = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
+// Pictures sent with a request as references: what it should look like, never what to do.
+function pictures(list) {
+  if (list === undefined) return [];
+  if (!Array.isArray(list) || list.length > 4) throw new Error("at most 4 pictures");
+  return list.map(p => {
+    if (!p || !KINDS[p.type] || typeof p.data !== "string" || p.data.length > 7 << 20 || !/^[A-Za-z0-9+/]+=*$/.test(p.data)) throw new Error("a picture must be a PNG, JPEG, WebP or GIF under 5 MB");
+    return { type: p.type, data: p.data };
+  });
+}
+
+function ask(rid, request, who, images) {
+  if (who.id !== "files") return askApi(rid, request, who, images);
   fs.mkdirSync(QUEUE, { recursive: true });
   const file = path.join(QUEUE, rid + ".json");
+  // pictures become files beside the request, for the agent to open
+  if (images.length) request.images = images.map((p, i) => {
+    const name = rid + ".ref" + (i + 1) + "." + KINDS[p.type];
+    fs.writeFileSync(path.join(QUEUE, name), Buffer.from(p.data, "base64"));
+    return name;
+  });
   fs.writeFileSync(file, JSON.stringify(Object.assign({ how: "tools/sculptor/AGENT.md says how to answer. Write " + rid + ".answer.json beside this file." }, request), null, 1));
-  jobs[rid] = { status: "waiting", via: "an agent watching " + path.relative(ROOT, QUEUE).split(path.sep).join("/"), file: file };
+  jobs[rid] = { status: "waiting", via: who.via, file: file };
   console.log("request " + rid + " waits for an agent: " + request.prompt);
 }
 function poll(rid) {
@@ -167,35 +203,53 @@ function checkTake(t) {
 
 // One call a take, at the same time: three independent answers differ more than three asked for in one.
 const ANGLES = ["", "Take another reading of the words than the obvious one.", "Go for a bolder silhouette than you first would."];
-async function askApi(rid, request) {
-  const job = jobs[rid] = { status: "waiting", via: "the Claude API (" + MODEL + ")" };
-  const schema = { type: "object", additionalProperties: false, required: ["note", "code"],
-    properties: { note: { type: "string" }, code: { type: "string" }, size: { type: "array", items: { type: "integer" } } } };
+async function askApi(rid, request, who, images) {
+  const job = jobs[rid] = { status: "waiting", via: who.via };
+  const p = PROVIDERS[who.id], fresh = request.kind === "new";
+  // every field is required: OpenAI's strict mode asks for that, and a new object needs its size anyway
+  const schema = { type: "object", additionalProperties: false, required: fresh ? ["note", "code", "size"] : ["note", "code"],
+    properties: Object.assign({ note: { type: "string" }, code: { type: "string" } }, fresh ? { size: { type: "array", items: { type: "integer" } } } : {}) };
+  if (images.length) request.images = images.length + (images.length === 1 ? " picture is" : " pictures are") + " attached as a visual reference";
   const one = async n => {
-    const body = {
-      model: MODEL, max_tokens: 16000, system: BRIEF,
-      output_config: { effort: "medium", format: { type: "json_schema", schema: schema } },
-      fallbacks: "default",
-      messages: [{ role: "user", content: JSON.stringify(Object.assign({}, request, { takes: 1 })) +
-        "\n\nAnswer with one take as a JSON object: note, code" + (request.kind === "new" ? ", size" : "") + ". " + ANGLES[n % ANGLES.length] }]
-    };
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2026-10-21",
-                 "anthropic-beta": "server-side-fallback-2026-07-01" },
-      body: JSON.stringify(body), signal: AbortSignal.timeout(600000)
-    });
-    const msg = await res.json();
-    if (!res.ok) throw new Error((msg.error && msg.error.message) || "the API answered " + res.status);
-    if (msg.stop_reason === "refusal") throw new Error("the model declined this request");
-    if (msg.stop_reason === "max_tokens") throw new Error("the answer was cut off");
-    const text = (msg.content || []).filter(b => b.type === "text").map(b => b.text).join("");
-    return checkTake(JSON.parse(text));
+    const text = JSON.stringify(Object.assign({}, request, { takes: 1 })) +
+      "\n\nAnswer with one take as a JSON object: note, code" + (fresh ? ", size" : "") + ". " + ANGLES[n % ANGLES.length];
+    return checkTake(JSON.parse(await p.call(p, text, images, schema)));
   };
   const done = await Promise.allSettled(Array.from({ length: request.takes }, (_, n) => one(n)));
   job.takes = done.filter(d => d.status === "fulfilled").map(d => d.value);
   if (job.takes.length) job.status = "done";
   else { job.status = "error"; job.error = String(done[0].reason && done[0].reason.message || done[0].reason); }
+}
+async function post(url, headers, body) {
+  const res = await fetch(url, { method: "POST", headers: Object.assign({ "content-type": "application/json" }, headers), body: JSON.stringify(body), signal: AbortSignal.timeout(600000) });
+  const msg = await res.json();
+  if (!res.ok) throw new Error((msg.error && msg.error.message) || "the API answered " + res.status);
+  return msg;
+}
+async function callClaude(p, text, images, schema) {
+  const msg = await post("https://api.anthropic.com/v1/messages",
+    { "x-api-key": process.env[p.key], "anthropic-version": "2026-10-21", "anthropic-beta": "server-side-fallback-2026-07-01" }, {
+      model: p.model, max_tokens: 16000, system: BRIEF,
+      output_config: { effort: "medium", format: { type: "json_schema", schema: schema } },
+      fallbacks: "default",
+      messages: [{ role: "user", content: images.map(i => ({ type: "image", source: { type: "base64", media_type: i.type, data: i.data } })).concat([{ type: "text", text: text }]) }]
+    });
+  if (msg.stop_reason === "refusal") throw new Error("the model declined this request");
+  if (msg.stop_reason === "max_tokens") throw new Error("the answer was cut off");
+  return (msg.content || []).filter(b => b.type === "text").map(b => b.text).join("");
+}
+async function callOpenAI(p, text, images, schema) {
+  const msg = await post("https://api.openai.com/v1/chat/completions", { authorization: "Bearer " + process.env[p.key] }, {
+    model: p.model, max_completion_tokens: 32000,
+    response_format: { type: "json_schema", json_schema: { name: "take", strict: true, schema: schema } },
+    messages: [{ role: "system", content: BRIEF },
+      { role: "user", content: images.map(i => ({ type: "image_url", image_url: { url: "data:" + i.type + ";base64," + i.data } })).concat([{ type: "text", text: text }]) }]
+  });
+  const c = msg.choices && msg.choices[0];
+  if (!c) throw new Error("the API sent no answer");
+  if (c.message.refusal) throw new Error("the model declined this request");
+  if (c.finish_reason === "length") throw new Error("the answer was cut off");
+  return c.message.content || "";
 }
 
 // ---- the server ------------------------------------------------------------------------------------------------------
@@ -231,7 +285,7 @@ const server = http.createServer(async (req, res) => {
         const d = JSON.parse(fs.readFileSync(path.join(SAVED, f), "utf8"));
         return { id: d.id, name: d.name, changes: (d.changes || []).length };
       }) : [];
-      return send(res, 200, { saved: saved, art: artList(), agent: process.env.ANTHROPIC_API_KEY ? "the Claude API (" + MODEL + ")" : "a coding agent watching out/sculpt/requests" });
+      return send(res, 200, { saved: saved, art: artList(), agents: agents().map(a => ({ id: a.id, label: a.label })), agent: chosen().id });
     }
     if (p === "/api/art" && req.method === "GET") return send(res, 200, artOpen(url.searchParams.get("page") || "", url.searchParams.get("id") || ""));
     let m = p.match(/^\/api\/sculpt\/([^/]+)$/);
@@ -262,7 +316,11 @@ const server = http.createServer(async (req, res) => {
       if (typeof request.prompt !== "string" || !request.prompt.trim() || !["new", "change"].includes(request.kind)) return send(res, 400, { error: "not a request" });
       request.takes = Math.max(1, Math.min(4, request.takes | 0 || 3));
       const rid = Date.now().toString(36) + "-" + Math.floor(Math.random() * 1e6).toString(36);
-      ask(rid, request);
+      let images;
+      try { images = pictures(request.images); } catch (e) { return send(res, 400, { error: e.message }); }
+      const who = chosen(request.provider);
+      delete request.images; delete request.provider;
+      ask(rid, request, who, images);
       return send(res, 200, { id: rid, via: jobs[rid].via });
     }
     m = p.match(/^\/api\/ask\/([a-z0-9-]+)$/);
@@ -284,5 +342,5 @@ const server = http.createServer(async (req, res) => {
 });
 server.listen(PORT, "127.0.0.1", () => {
   console.log("sculptor: http://127.0.0.1:" + PORT);
-  console.log("requests go to " + (process.env.ANTHROPIC_API_KEY ? "the Claude API (" + MODEL + ")" : "out/sculpt/requests/, for a coding agent to answer (tools/sculptor/AGENT.md)"));
+  console.log("requests go to " + chosen().via + (agents().length > 1 ? ". The page can also ask: " + agents().filter(a => a.id !== chosen().id).map(a => a.label).join(", ") : " (tools/sculptor/AGENT.md says how to answer)"));
 });

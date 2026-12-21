@@ -11,7 +11,8 @@ var S = {
   mode: "turn",          // turn, part, area, space
   sel: null,             // { kind, label, mask, part }
   plane: "flat", layer: 0, depth: 0, thick: 6, rect: null,
-  takes: [], asked: null, job: null, list: null
+  takes: [], asked: null, job: null, list: null,
+  refs: []               // pictures to send with the next request: { type, data (base64), url }
 };
 
 // ---- talking to the server -------------------------------------------------------------------------------------------
@@ -74,6 +75,7 @@ function start() {
   S.doc = null; S.sel = null; say("");
   show("start");
   api("GET", "/api/list").then(function (list) {
+    whoList(list);
     S.list = list;
     var box = $("saved"); box.textContent = "";
     list.saved.forEach(function (o) {
@@ -331,10 +333,71 @@ function request(prompt) {
   }
   return r;
 }
-function ask(prompt) {
-  var asked = { prompt: prompt, sel: S.sel, isNew: !S.doc };
+// ---- pictures as references ------------------------------------------------------------------------------------------
+// A picture says what something should look like. It is made smaller here, so that a photo is not sent whole.
+var REF_MAX = 4, REF_SIDE = 1024;
+function addPictures(files) {
+  var list = Array.prototype.filter.call(files || [], function (f) { return /^image\/(png|jpeg|webp|gif)$/.test(f.type); });
+  if (!list.length) return;
+  list.reduce(function (wait, f) {
+    return wait.then(function () {
+      if (S.refs.length >= REF_MAX) { say("At most " + REF_MAX + " pictures."); return; }
+      return createImageBitmap(f).then(function (bmp) {
+        var k = Math.min(1, REF_SIDE / Math.max(bmp.width, bmp.height)), c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
+        var x = c.getContext("2d"); x.imageSmoothingEnabled = k < 1; x.drawImage(bmp, 0, 0, c.width, c.height);
+        var type = f.type === "image/jpeg" ? "image/jpeg" : "image/png", url = c.toDataURL(type, 0.9);
+        S.refs.push({ type: type, data: url.slice(url.indexOf(",") + 1), url: url });
+      });
+    });
+  }, Promise.resolve()).then(showRefs).catch(function () { say("That picture could not be read.", true); });
+}
+function showRefs() {
+  var box = $("refs"); box.textContent = ""; box.hidden = !S.refs.length;
+  S.refs.forEach(function (r, i) {
+    var d = document.createElement("div"); d.className = "ref";
+    var im = document.createElement("img"); im.src = r.url; im.alt = "Reference picture " + (i + 1);
+    var b = document.createElement("button"); b.type = "button"; b.textContent = "×"; b.setAttribute("aria-label", "Remove reference picture " + (i + 1));
+    b.onclick = function () { S.refs.splice(i, 1); showRefs(); };
+    d.appendChild(im); d.appendChild(b); box.appendChild(d);
+  });
+}
+$("attach").onclick = function () { $("file").click(); };
+$("file").onchange = function () { addPictures(this.files); this.value = ""; };
+document.addEventListener("paste", function (e) {
+  var files = e.clipboardData && e.clipboardData.files;
+  if (files && files.length) { e.preventDefault(); addPictures(files); }
+});
+var dragDepth = 0;
+function hasFiles(e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], "Files") >= 0; }
+document.addEventListener("dragenter", function (e) { if (hasFiles(e)) { dragDepth++; document.body.classList.add("drop"); } });
+document.addEventListener("dragleave", function (e) { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("drop"); } });
+document.addEventListener("dragover", function (e) { if (hasFiles(e)) e.preventDefault(); });
+document.addEventListener("drop", function (e) {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth = 0; document.body.classList.remove("drop");
+  addPictures(e.dataTransfer.files);
+});
+
+// Who answers: shown only when the server offers more than one.
+function whoList(list) {
+  var sel = $("who"), kept = null;
+  try { kept = localStorage.getItem("sculptor.who"); } catch (e) {}
+  sel.textContent = "";
+  (list.agents || []).forEach(function (a) { var o = document.createElement("option"); o.value = a.id; o.textContent = a.label; sel.appendChild(o); });
+  sel.value = (list.agents || []).some(function (a) { return a.id === kept; }) ? kept : list.agent;
+  $("whoBox").hidden = (list.agents || []).length < 2;
+}
+$("who").onchange = function () { try { localStorage.setItem("sculptor.who", this.value); } catch (e) {} };
+
+function ask(prompt, refs) {
+  refs = refs || [];
+  var asked = { prompt: prompt, sel: S.sel, isNew: !S.doc, refs: refs };
   say("");
-  api("POST", "/api/ask", request(prompt)).then(function (j) {
+  var req = request(prompt);
+  if (refs.length) req.images = refs.map(function (r) { return { type: r.type, data: r.data }; });
+  if ($("who").value) req.provider = $("who").value;
+  api("POST", "/api/ask", req).then(function (j) {
     S.job = j.id; S.asked = asked;
     $("waitText").innerHTML = ""; $("waitText").appendChild(document.createTextNode("Making " + TAKES + " versions"));
     var dots = document.createElement("span"); dots.className = "dots"; $("waitText").appendChild(dots);
@@ -410,7 +473,7 @@ function keepTake(t) {
     if (first && S.list) S.list.saved.push({ id: doc.id });
   }).catch(fail);
 }
-$("again").onclick = function () { if (S.asked) { S.sel = S.asked.sel; ask(S.asked.prompt); } };
+$("again").onclick = function () { if (S.asked) { S.sel = S.asked.sel; ask(S.asked.prompt, S.asked.refs); } };
 
 // ---- changes ---------------------------------------------------------------------------------------------------------
 function changes() {
@@ -444,10 +507,11 @@ $("ask").addEventListener("submit", function (e) {
   e.preventDefault();
   var text = $("text").value.trim();
   if (!text || S.screen === "wait") return;
-  if (S.screen === "versions") { S.sel = S.asked.sel; text = S.asked.prompt + ". " + text; }
+  var refs = S.refs;
+  if (S.screen === "versions") { S.sel = S.asked.sel; text = S.asked.prompt + ". " + text; refs = S.asked.refs.concat(refs).slice(0, REF_MAX); }
   if (S.screen === "changes") S.sel = null;
-  $("text").value = "";
-  ask(text);
+  $("text").value = ""; S.refs = []; showRefs();
+  ask(text, refs);
 });
 
 start();

@@ -170,7 +170,7 @@ node tools/build-web.js                             # builds the games into web/
 node tools/serve-web.js                             # then open http://localhost:8080
 node tools/build-lab.js                             # the test page: then open http://localhost:8080/lab.html
 node tools/test-lab.js                              # runs the test page in a hidden Chrome: PASS/FAIL, exit code 1 on a failure
-node tools/sculpt.js                                # the sculptor: then open http://127.0.0.1:8090. --pending lists requests waiting for an agent
+node tools/sculpt.js                                # the sculptor: then open http://127.0.0.1:8090. Asks Claude (ANTHROPIC_API_KEY) or OpenAI (OPENAI_API_KEY), else a coding agent: --pending lists what waits
 node tools/test-sculpt.js                           # the sculptor's object model and export, no browser: PASS/FAIL
 ```
 
