@@ -245,8 +245,14 @@ example. Games decide when to save and how to restore; the field keeps only its 
 
 ## How it draws
 
-- **One quad per slice.** Every slice of every object in view is one instance in a single draw call. Slices are trimmed
+- **One quad per slice.** By default each ordinary slice in view is one instance in a single draw call. Slices are trimmed
   to the rectangle their pixels cover and packed into one atlas.
+- **Repeated scenery can share layers.** Set `scene.share_scenery = true` and place simple, still, single-frame
+  objects first. Each model and paint then uploads its layers once per frame. An ordinary object that needs its
+  own layers ends the run so depth ties stay in order. Slabs keep their own path. The app handles this through
+  `Scene::emit_with` and `Renderer::set_extras`. Shared slices are outside `Play::frame`'s editable instance list.
+  Compare `cargo run --release --example lab -- --bench --scene grove` with `--scene grove-plain` or switch
+  between them in the lab's Shared scenery tab.
 - **No sorting.** A slice's depth is how far it is raised. At any one screen pixel, the slice raised further is the one
   nearer the camera, so the depth buffer gets overlaps right between slices, parts and objects alike.
 - **The same pixels as the skill.** The fragment shader finds the slice pixel under a screen pixel exactly as the
