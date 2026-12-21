@@ -867,7 +867,7 @@ impl Scene {
             None => near.extend(0..self.objects.len() as u32),
         }
         let mut sharing = self.share_scenery;
-        for o in near.iter().map(|&n| &self.objects[n as usize]) {
+        for (n, o) in near.iter().map(|&n| (n as usize, &self.objects[n as usize])) {
             let def = &assets.defs[o.def];
             let rel = [o.pos[0] - cam.center[0], o.pos[1] - cam.center[1]];
             let sx = rel[0] * cc - rel[1] * cs + cam.view[0] * 0.5 + cam.shake[0];
@@ -896,6 +896,7 @@ impl Scene {
                     continue;
                 }
                 sharing = false;
+                extra.batch.ended = Some(n);
             }
             let Some(extras) = extras.as_deref_mut().filter(|_| slab) else {
                 emit_object(def, o, o.anim_time(self.time), cam.angle, opts, out);
@@ -1522,6 +1523,7 @@ mod tests {
             assert!(shared > 0 && bytes < shared * std::mem::size_of::<Instance>());
             assert_eq!(extras.slices() + tail.len(), plain.len());
             assert!(!tail.is_empty() && tail.iter().all(|s| s.anchor == [100.0; 2]));
+            assert_eq!(extras.shared_ended(), Some(48));
             let mut expanded = extras.batch.expand();
             expanded.extend_from_slice(&tail);
             assert_eq!(bytemuck::cast_slice::<Instance, u8>(&plain), bytemuck::cast_slice::<Instance, u8>(&expanded));
@@ -1530,6 +1532,7 @@ mod tests {
         scene.emit_with(&assets, &cam, &opts, &mut tail, &mut extras);
         assert!(extras.is_empty());
         assert_eq!(extras.shared(), (0, 0));
+        assert_eq!(extras.shared_ended(), None);
         assert_eq!(tail.len(), plain.len());
     }
 

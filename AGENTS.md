@@ -220,6 +220,10 @@ Only voxels inside the selection change, whatever the code does: the page enforc
   make it bigger, ask for another size with `Assets::sized`.
 - The field's fight steps at a fixed 120 Hz, whatever the frame rate. Time anything that matters in ticks or seconds, not frames.
 - After moving an object that is `Motion::Still`, call `Scene::regrid`, or it vanishes at the edge of the picture.
+- `Scene::share_scenery = true` draws repeated still scenery (grass, trees) several times faster: store those objects first in
+  `Scene::objects`. Sharing ends at the first object in view that moves, has frames, moving parts or a bob, is scaled, raised
+  or flashing, or has its own `sway` or `solid`; it and everything stored after it are drawn the ordinary way, so a player stored
+  first switches it off. `--bench` prints where it ended. Shared slices are not in `Frame::instances`.
 - Only the 16 lights nearest the camera shine, and only as much as it is dark: their `strength` is
   multiplied by the sky's `dark`, 0 at noon, 0.35 at sunset, 1 at night. For a full light at dusk use `1.0 / dark`.
   Most of a light falls in the inner half of its `radius`.

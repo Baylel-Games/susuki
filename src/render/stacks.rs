@@ -31,6 +31,8 @@ pub(crate) struct Batch {
     layers: Vec<Layer>,
     placements: Vec<Placement>,
     pub slices: usize,
+    /// The object in view that ended the shared run, if one did: an index into `Scene::objects`.
+    pub ended: Option<usize>,
 }
 
 impl Batch {
@@ -39,6 +41,7 @@ impl Batch {
         self.layers.clear();
         self.placements.clear();
         self.slices = 0;
+        self.ended = None;
     }
     pub fn add(
         &mut self,

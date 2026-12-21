@@ -740,6 +740,10 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     let (shared, bytes) = extras.shared();
     if shared > 0 {
         println!("scenery in final frame: {shared} shared slices, {bytes} bytes uploaded");
+        if let Some(n) = extras.shared_ended() {
+            let after = scene.objects.len() - n;
+            println!("sharing ended at object {n} ({}): it and the {} stored after it are drawn the ordinary way", assets.defs[scene.objects[n].def].id, after - 1);
+        }
     }
     println!("in view: {:.0} objects, {:.0} slices drawn per frame", mean(&seen), mean(&drawn));
     if !scene.sprites.is_empty() || mean(&particles) > 0.0 {

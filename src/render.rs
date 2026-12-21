@@ -125,6 +125,11 @@ impl Extras {
     pub fn shared(&self) -> (usize, usize) {
         (self.batch.slices, self.batch.bytes())
     }
+    /// The object in view that ended the shared scenery, an index into `Scene::objects`: it and what is stored after
+    /// it were drawn the ordinary way. `None` when everything that could be shared was, or nothing is shared.
+    pub fn shared_ended(&self) -> Option<usize> {
+        self.batch.ended
+    }
     /// Slices in all extra draws, including the shared scenery.
     pub fn slices(&self) -> usize {
         self.slabs.len() + self.see_through.len() + self.batch.slices
