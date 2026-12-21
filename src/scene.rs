@@ -4,6 +4,7 @@
 //! slice and writes one `Instance` for each. The GPU does the rest.
 
 use crate::assets::{Assets, ObjectDef, Sheet, Solid};
+use crate::cinematic::Shot;
 use crate::effects::{Burst, Effects, Emitter};
 use crate::render::{flash_flags, Extras, Instance, Slab, SpriteInstance, DEPTH_RANGE, FLAG_SCALED, FLAG_SHADOW, SPRITE_ADDITIVE, SPRITE_BLOB, SPRITE_GLOW};
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,7 @@ pub struct Options {
     pub top_first: bool,
 }
 
+#[derive(Clone)]
 pub enum Motion {
     /// Stays where it is put. `Scene` keeps the still objects in a grid to find the ones in view, so one that is
     /// moved by hand afterwards needs `Scene::regrid`, or `Motion::Free` from the start.
@@ -125,6 +127,7 @@ pub struct Pusher {
     pub strength: f32,
 }
 
+#[derive(Clone)]
 pub struct Object {
     pub def: usize,
     pub paint: usize,
@@ -828,7 +831,7 @@ impl Scene {
     /// Every object is drawn solid, untinted and upright: `emit_with` is the one that knows `Object::opacity`,
     /// `tint`, `pitch` and `roll`.
     pub fn emit(&self, assets: &Assets, cam: &Camera, opts: &Options, out: &mut Vec<Instance>) -> usize {
-        self.emit_all(assets, cam, opts, out, None)
+        self.emit_all(assets, cam, opts, out, None, None)
     }
 
     /// `emit`, with the slices of objects that are tinted, see-through or tilted written into `extras` instead, for
@@ -837,10 +840,20 @@ impl Scene {
         extras.batch.clear();
         extras.slabs.clear();
         extras.see_through.clear();
-        self.emit_all(assets, cam, opts, out, Some(extras))
+        self.emit_all(assets, cam, opts, out, Some(extras), None)
     }
 
-    fn emit_all(&self, assets: &Assets, cam: &Camera, opts: &Options, out: &mut Vec<Instance>, mut extras: Option<&mut Extras>) -> usize {
+    /// `emit_with` for a cutscene: the originals a `Shot` hides are left out, and its temporary actors are drawn
+    /// after the rest. Nothing in the scene is moved, so the grid of still objects stays right. An actor can be
+    /// tinted, see-through or tilted like any object; it is never part of the shared scenery.
+    pub fn emit_directed(&self, assets: &Assets, cam: &Camera, opts: &Options, shot: Option<&Shot>, out: &mut Vec<Instance>, extras: &mut Extras) -> usize {
+        extras.batch.clear();
+        extras.slabs.clear();
+        extras.see_through.clear();
+        self.emit_all(assets, cam, opts, out, Some(extras), shot)
+    }
+
+    fn emit_all(&self, assets: &Assets, cam: &Camera, opts: &Options, out: &mut Vec<Instance>, mut extras: Option<&mut Extras>, shot: Option<&Shot>) -> usize {
         out.clear();
         let (cc, cs) = (cam.angle.cos(), cam.angle.sin());
         let mut seen = 0;
@@ -850,6 +863,7 @@ impl Scene {
         let mut near = self.near.borrow_mut();
         near.clear();
         match self.grid.as_ref().filter(|g| g.count == self.objects.len()) {
+            _ if shot.is_some_and(|f| f.hide_world) => {}
             Some(grid) => {
                 let reach = assets.defs.iter().map(|d| d.radius + 4.0 + 2.0 * d.top as f32 * opts.spacing.max(1.0)).fold(0.0, f32::max) * grid.scale + grid.alt;
                 let (hw, hh) = (cam.view[0] * 0.5 + reach + 16.0, (cam.view[1] * 0.5 + reach + 16.0) / cam.squash.max(0.05));
@@ -867,8 +881,23 @@ impl Scene {
             None => near.extend(0..self.objects.len() as u32),
         }
         let mut sharing = self.share_scenery;
-        for (n, o) in near.iter().map(|&n| (n as usize, &self.objects[n as usize])) {
+        // The scene's own objects, less the ones a shot hides, then the shot's actors. Only the originals come from
+        // the grid: an actor may stand anywhere, and is culled where it is drawn.
+        let originals = near.iter().map(|&n| n as usize).filter(|&n| shot.is_none_or(|f| !f.is_hidden(n))).map(|n| (Some(n), &self.objects[n], None));
+        let actors = shot.map_or(&[][..], |f| &f.actors[..]).iter()
+            .filter(|a| assets.defs.get(a.object.def).is_some_and(|d| a.object.paint < d.paints.len()))
+            .map(|a| (None, &a.object, Some(a)));
+        for (n, o, actor) in originals.chain(actors) {
             let def = &assets.defs[o.def];
+            // An original runs on the scene's clock and so does a copy of one. An actor made for the shot runs on the
+            // shot's. A held frame is the moment that frame starts, which holds the moving parts with it.
+            let (t, shadow) = match actor {
+                None => (o.anim_time(self.time), true),
+                Some(a) => (match a.frame {
+                    Some(i) => if def.fps > 0.0 { i.min(def.paints[o.paint].frames.len() - 1) as f32 / def.fps } else { 0.0 },
+                    None => o.anim_time(if a.bound { self.time } else { shot.map_or(self.time, |f| f.time) }),
+                }, a.shadow),
+            };
             let rel = [o.pos[0] - cam.center[0], o.pos[1] - cam.center[1]];
             let sx = rel[0] * cc - rel[1] * cs + cam.view[0] * 0.5 + cam.shake[0];
             let sy = (rel[0] * cs + rel[1] * cc) * cam.squash + cam.view[1] * 0.5 + cam.shake[1];
@@ -884,22 +913,21 @@ impl Scene {
             }
             seen += 1;
             let slab = tilted || o.opacity < 1.0 || o.tint != [255; 3];
-            if let Some(extra) = extras.as_deref_mut().filter(|_| sharing && !slab) {
+            if let Some(extra) = extras.as_deref_mut().filter(|_| sharing && !slab && actor.is_none()) {
                 // Place these in one ordered draw before the regular instances.
                 // Stop at the first incompatible solid to preserve depth ties.
                 if matches!(o.motion, Motion::Still) && o.scale == 1.0 && o.alt == 0.0 && o.flash == 0.0
                     && o.sway.is_none() && o.solid.is_none() && def.parts.is_empty() && def.bob.is_none()
                     && def.paints[o.paint].frames.len() == 1 {
-                    let t = o.anim_time(self.time);
                     extra.batch.add((o.def, o.paint), o.pos, o.turn + cam.angle, t, &mut extra.scratch,
-                        |v| emit_object(def, o, t, cam.angle, opts, v));
+                        |v| emit_object(def, o, t, cam.angle, opts, true, v));
                     continue;
                 }
                 sharing = false;
-                extra.batch.ended = Some(n);
+                extra.batch.ended = n;
             }
             let Some(extras) = extras.as_deref_mut().filter(|_| slab) else {
-                emit_object(def, o, o.anim_time(self.time), cam.angle, opts, out);
+                emit_object(def, o, t, cam.angle, opts, shadow, out);
                 continue;
             };
             let opacity = (o.opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
@@ -910,11 +938,11 @@ impl Scene {
             let Extras { slabs, see_through, scratch, .. } = extras;
             let list = if opacity < 255 { see_through } else { slabs };
             if tilted {
-                emit_tilted(def, o, o.anim_time(self.time), cam, opts, tint, list);
+                emit_tilted(def, o, t, cam, opts, tint, list);
             } else {
                 // upright: the very slices `emit` would write, with a tint
                 scratch.clear();
-                emit_object(def, o, o.anim_time(self.time), cam.angle, opts, scratch);
+                emit_object(def, o, t, cam.angle, opts, shadow, scratch);
                 list.extend(scratch.iter().map(|&slice| Slab { slice, tint, tilt: [0.0; 4], more: [0.0; 4] }));
             }
         }
@@ -946,7 +974,7 @@ struct Live<'a> {
 
 // Inlined into `emit`, as it was when that was its only caller: called, it costs a seventh more of the time to build the list.
 #[inline(always)]
-fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Options, out: &mut Vec<Instance>) {
+fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Options, shadow: bool, out: &mut Vec<Instance>) {
     let paint = &def.paints[o.paint];
     let body = frame(&paint.frames, t, def.fps);
     let turn = (o.turn + cam_angle) as f64;
@@ -1037,6 +1065,9 @@ fn emit_object(def: &ObjectDef, o: &Object, t: f32, cam_angle: f32, opts: &Optio
         (0..layers).for_each(&mut slice);
     }
 
+    if !shadow {
+        return;
+    }
     // ground shadow: the footprint slice, drawn flat and below everything
     let sl = body.slices[(def.shadow_slice as usize).min(body.slices.len() - 1)];
     if sl.w > 0 {

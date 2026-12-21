@@ -7,13 +7,14 @@
 //!
 //!   cargo run --release --example lab -- --bench --frames 30 --scene pointer --ui sharp --shot out/lab.png
 //!
-//! The scenes of `examples/stacks.rs` and `examples/hooks.rs` are shown as they are; `pointer`, `packs`, `combo` and `grove`
+//! The scenes of `examples/stacks.rs` and `examples/hooks.rs` are shown as they are; `pointer`, `packs`, `combo`, `grove` and `cutscene`
 //! are this program's own. It loads two packs, the shared one and Lamplighter's, so every scene also tests that.
 
 use std::f32::consts::PI;
 use std::path::Path;
 use susuki::app::{self, Args, Ask, Keys, Play, Setup};
 use susuki::assets::Assets;
+use susuki::cinematic::{Blend, Ease, End, Lens, Sequence, Shot, Track};
 use susuki::effects::Effects;
 use susuki::level::Level;
 use susuki::scene::{tilt_lift, Meadow, Motion, Object, Rng, Scene};
@@ -36,6 +37,7 @@ lab [options]
                     packs: objects of the shared pack beside objects of a second pack
                     combo: a falling pine, a ghost and a tilted car on ground tiles, with soft shadow edges
                     grove, grove-plain: a dense field with or without shared scenery layers
+                    cutscene: a cutscene over a running scene: the camera, an actor, cues and the handoff. PASS/FAIL
                     tiles: the ground tile demo level
                     hud, director: the scenes of examples/hooks.rs (city and director)
                     anything else: a scene of examples/stacks.rs (see-through, mixed, roll-ID, fall-ID, speed-ID ...)
@@ -243,6 +245,168 @@ fn combo(args: &Args, assets: &Assets) -> Result<Setup, String> {
     Ok(Setup { play: Some(Box::new(Combo { first, middle: [x, y] })), ..Setup::new(scene) })
 }
 
+/// A cutscene over a scene that goes on being a game: the lamplighter walks to two lanterns and lights them while the
+/// camera follows, a ghost of the shrine appears for a while and a pine is hidden. None of it moves anything in the
+/// scene until the end, when the game takes over what was shown. In a window Space skips it, and it plays again.
+struct Cutscene {
+    seq: Option<Sequence>,
+    camera: Track<Lens>,
+    walk: Track<[f32; 2]>,
+    /// The lamplighter, the two lanterns, the pine and the shrine: indices into the scene's objects.
+    who: [usize; 5],
+    lit: usize,
+    run: usize,
+    home: [f32; 2],
+    cues: Vec<String>,
+    ends: Vec<End>,
+    /// The lamplighter was somewhere else in the scene than at home while the cutscene ran.
+    moved: bool,
+    /// Seconds since the cutscene ended.
+    after: f32,
+}
+
+const LAMPS: [[f32; 2]; 2] = [[250.0, 150.0], [390.0, 230.0]];
+
+impl Cutscene {
+    fn start(&mut self, scene: &mut Scene, unlit: usize) {
+        for n in 1..=2 {
+            scene.objects[self.who[n]].def = unlit;
+        }
+        scene.objects[self.who[0]].pos = self.home;
+        self.seq = Some(Sequence::new(8.0).cue(2.6, "light-1").cue(5.4, "light-2"));
+        self.after = 0.0;
+    }
+}
+
+impl Play for Cutscene {
+    fn sequence(&mut self) -> Option<&mut Sequence> {
+        self.seq.as_mut()
+    }
+    fn direct(&self, scene: &Scene, _assets: &Assets, shot: &mut Shot) {
+        let t = shot.time;
+        // the camera leaves the game's own and comes back to it
+        shot.camera = shot.camera.blend(self.camera.sample(t), Ease::Smooth.sample(t.min(8.0 - t)));
+        let at = self.walk.sample(t);
+        let ahead = self.walk.sample(t + 0.05);
+        if let Some(actor) = shot.actor(scene, self.who[0]) {
+            let walking = ahead != at;
+            actor.object.pos = at;
+            if walking {
+                actor.object.def = self.run;
+                actor.object.turn = (ahead[0] - at[0]).atan2(at[1] - ahead[1]);
+            }
+        }
+        shot.hide(self.who[3]);
+        if (3.0..6.5).contains(&t) {
+            let mut ghost = scene.objects[self.who[4]].clone();
+            ghost.pos = [330.0, 130.0];
+            ghost.opacity = 0.5 * Ease::Smooth.sample((t - 3.0).min(6.5 - t) * 2.0);
+            ghost.tint = [150, 200, 255];
+            shot.spawn(ghost).shadow = false;
+        }
+    }
+    fn cue(&mut self, name: &str, scene: &mut Scene) {
+        let n = if name == "light-1" { 1 } else { 2 };
+        scene.objects[self.who[n]].def = self.lit;
+        self.cues.push(name.to_string());
+    }
+    fn finish_sequence(&mut self, end: End, scene: &mut Scene, _assets: &Assets) {
+        // skipped or played to the end, the game is left the same: both lanterns lit, the lamplighter beside the second
+        if end != End::Cancelled {
+            for n in 1..=2 {
+                scene.objects[self.who[n]].def = self.lit;
+            }
+            scene.objects[self.who[0]].pos = self.walk.sample(8.0);
+        }
+        self.ends.push(end);
+        self.seq = None;
+    }
+    fn update(&mut self, scene: &mut Scene, assets: &Assets, _: &Keys, _: f32, dt: f32) {
+        self.after += dt;
+        if self.seq.is_none() && self.after > 3.0 {
+            if let Some(unlit) = assets.def("lantern-out") {
+                self.start(scene, unlit);
+            }
+        }
+    }
+    fn auto(&mut self, _: &mut Scene, _: &Assets, _: f32, dt: f32) {
+        self.after += dt;
+    }
+    fn ui(&mut self, ui: &mut Ui, _: &UiInput) -> Ask {
+        ui.label(10.0, 10.0, 1.0, ui::WHITE, "THE GAME'S HUD: HIDDEN WHILE THE CUTSCENE PLAYS. IT PLAYS AGAIN IN A MOMENT");
+        Ask::Nothing
+    }
+    fn frame(&mut self, frame: &mut app::Frame) {
+        if self.seq.is_some() && frame.scene.objects[self.who[0]].pos != self.home {
+            self.moved = true;
+        }
+    }
+    fn done(&self) -> bool {
+        self.seq.is_none() && self.after > 0.5
+    }
+    fn report(&self, cut: bool) -> bool {
+        let checks = [
+            ("the cues came once each, in order", self.cues == ["light-1", "light-2"]),
+            ("the cutscene ended once, played through", self.ends == [End::Completed]),
+            ("the lamplighter stayed where the game had it until the end", !self.moved),
+        ];
+        let mut ok = true;
+        for (what, pass) in checks {
+            if cut && !pass {
+                println!("SKIP  {what} (the run was cut short)");
+                continue;
+            }
+            println!("{}  {what}", if pass { "PASS" } else { "FAIL" });
+            ok &= pass;
+        }
+        ok
+    }
+    fn focus(&self) -> [f32; 2] {
+        [240.0, 190.0]
+    }
+    fn fixed_camera(&self) -> bool {
+        true
+    }
+}
+
+fn cutscene(assets: &Assets) -> Result<Setup, String> {
+    let (unlit, lit) = (find(assets, "lantern-out")?, find(assets, "lantern")?);
+    let home = [110.0, 210.0];
+    let objects = vec![
+        Object { def: find(assets, "lamplighter-idle")?, pos: home, motion: Motion::Free, ..Object::default() },
+        Object { def: unlit, pos: LAMPS[0], ..Object::default() },
+        Object { def: unlit, pos: LAMPS[1], ..Object::default() },
+        Object { def: find(assets, "pine@1.8")?, pos: [300.0, 250.0], ..Object::default() },
+        Object { def: find(assets, "shrine@2")?, pos: [120.0, 110.0], ..Object::default() },
+    ];
+    let mut scene = on_grass(Scene::new(objects, [480.0, 360.0], None, Effects::new(&assets.sprites)));
+    scene.day = Some(0.82);
+    let look = |center: [f32; 2], angle: f32, tilt: f32| Lens { center, angle, tilt, shake: [0.0; 2] };
+    let beside = |p: [f32; 2]| [p[0] - 14.0, p[1] + 10.0];
+    let mut play = Cutscene {
+        seq: None,
+        camera: Track::new(look(home, 0.0, 49.0))
+            .at(2.4, look(LAMPS[0], 0.35, 40.0), Ease::Smooth)
+            .at(3.2, look(LAMPS[0], 0.35, 40.0), Ease::Hold)
+            .at(5.2, look(LAMPS[1], -0.3, 34.0), Ease::Smooth)
+            .at(8.0, look([240.0, 190.0], 0.0, 49.0), Ease::Smooth),
+        walk: Track::new(home)
+            .at(2.4, beside(LAMPS[0]), Ease::Linear)
+            .at(3.2, beside(LAMPS[0]), Ease::Hold)
+            .at(5.2, beside(LAMPS[1]), Ease::Linear),
+        who: [0, 1, 2, 3, 4],
+        lit,
+        run: find(assets, "lamplighter-run")?,
+        home,
+        cues: Vec::new(),
+        ends: Vec::new(),
+        moved: false,
+        after: 0.0,
+    };
+    play.start(&mut scene, unlit);
+    Ok(Setup { play: Some(Box::new(play)), ..Setup::new(scene) })
+}
+
 /// Same seeded field in both modes. Keep the walker last so it draws over the
 /// grass on depth ties, and leave the middle open to see it bend the grass.
 fn grove(assets: &Assets, shared: bool) -> Result<Setup, String> {
@@ -277,6 +441,7 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
         "pointer" => pointer(args, assets),
         "packs" => packs(assets),
         "combo" => combo(args, assets),
+        "cutscene" => cutscene(assets),
         "grove" => grove(assets, true),
         "grove-plain" => grove(assets, false),
         "tiles" => Ok(Setup::new(Level::load(Path::new("levels/tiles.json"))?.scene(assets)?)),

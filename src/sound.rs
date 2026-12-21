@@ -7,6 +7,7 @@
 //!
 //! When no frame has been drawn for a moment (a browser tab in the background) everything fades out and waits.
 
+use crate::cinematic::Sequence;
 use crate::files;
 use crate::scene::Scene;
 use rodio::mixer::{mixer, Mixer, MixerSource};
@@ -67,6 +68,7 @@ pub struct Sound {
     want: f32,
     /// One clone for every clip playing.
     voices: Arc<()>,
+    score: Option<Arc<ScoreClock>>,
 }
 
 impl Default for Sound {
@@ -76,7 +78,7 @@ impl Default for Sound {
         dials.master.set(1.0);
         mixer.add(Weather::new(dials.clone()));
         let out = Master { inner, dials: dials.clone(), gain: 0.0, n: 0, held: None };
-        Sound { mixer, dials, out: Some(out), device: None, failed: false, muted: false, volume: 1.0, music: None, level: 0.0, want: 0.0, voices: Arc::new(()) }
+        Sound { mixer, dials, out: Some(out), device: None, failed: false, muted: false, volume: 1.0, music: None, level: 0.0, want: 0.0, voices: Arc::new(()), score: None }
     }
 }
 
@@ -113,6 +115,36 @@ impl Sound {
         let turn = (pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
         let gains = [turn.cos() * gain * 1.2, turn.sin() * gain * 1.2];
         self.mixer.add(Voice { clip: clip.clone(), at: 0.0, speed: speed.max(0.05) as f64, gains, right: false, _count: self.voices.clone() });
+    }
+
+    /// One score follows the active sequence. Disconnect it on exit, pause or
+    /// explicit seek. Recreating the source makes even short seeks exact.
+    pub(crate) fn sync_score(&mut self, sequence: Option<&mut Sequence>, pace: f32) {
+        if !self.on(self.recording()) { return; }
+        let Some((pcm, time, seek)) = sequence.filter(|_| pace > 0.).and_then(Sequence::score) else {
+            self.stop_score();
+            return;
+        };
+        if seek { self.stop_score(); }
+        let at = time * RATE as f64;
+        if at >= (pcm.len() / 4) as f64 {
+            self.stop_score();
+            return;
+        }
+        let target = at.round() as u32;
+        if let Some(clock) = &self.score {
+            clock.pace.set(pace);
+            clock.target.store(target, Relaxed);
+        } else {
+            let clock = Arc::new(ScoreClock { target: AtomicU32::new(target), pace: Dial::default() });
+            clock.pace.set(pace);
+            self.mixer.add(Score { pcm, clock: clock.clone(), at, last: target, right: false });
+            self.score = Some(clock);
+        }
+    }
+
+    fn stop_score(&mut self) {
+        if let Some(clock) = self.score.take() { clock.target.store(STOP, Relaxed); }
     }
 
     /// Sets the weather's sound from the scene: its wind, with the gust that is passing `at` (a place in the world)
@@ -219,6 +251,48 @@ impl Sound {
         wav.extend(bytes.to_le_bytes());
         wav.extend(held.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()));
         std::fs::write(to, wav).map_err(|e| format!("{}: {e}", to.display()))
+    }
+}
+
+const STOP: u32 = u32::MAX;
+
+struct ScoreClock {
+    target: AtomicU32,
+    pace: Dial,
+}
+
+struct Score {
+    pcm: &'static [u8],
+    clock: Arc<ScoreClock>,
+    at: f64,
+    last: u32,
+    right: bool,
+}
+
+impl Iterator for Score {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if !self.right {
+            let target = self.clock.target.load(Relaxed);
+            if target == STOP { return None; }
+            // Only correct drift on a new picture. A stalled window must not
+            // replay the same stretch of music while the mixer keeps running.
+            if target != self.last && (self.at - target as f64).abs() > RATE as f64 / 10. {
+                self.at = target as f64;
+            }
+            self.last = target;
+        }
+        let sample = |frame: usize| {
+            if frame >= self.pcm.len() / 4 { return 0.; }
+            let i = frame * 4 + usize::from(self.right) * 2;
+            i16::from_le_bytes([self.pcm[i], self.pcm[i + 1]]) as f32 / 32768.
+        };
+        let (i, part) = (self.at as usize, self.at.fract() as f32);
+        let a = sample(i);
+        let out = if part == 0. { a } else { a + (sample(i + 1) - a) * part };
+        if self.right { self.at += self.clock.pace.get() as f64; }
+        self.right = !self.right;
+        Some(out)
     }
 }
 
@@ -398,11 +472,81 @@ macro_rules! endless_stereo {
         }
     )*};
 }
-endless_stereo!(Voice, Master, Weather);
+endless_stereo!(Score, Voice, Master, Weather);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn score_follows_the_clock_and_disconnects() {
+        let mut sound = Sound::default();
+        sound.record();
+        let mut seq = Sequence::new(2.).with_score(&[0, 64, 0, 192, 0, 32, 0, 224]);
+        sound.sync_score(Some(&mut seq), 1.);
+        let first = sound.score.clone().unwrap();
+        assert_eq!(first.target.load(Relaxed), 0);
+        seq.seek(1. / RATE as f64);
+        sound.sync_score(Some(&mut seq), 1.);
+        assert_eq!(first.target.load(Relaxed), STOP);
+        assert_eq!(sound.score.as_ref().unwrap().target.load(Relaxed), 1);
+        seq.pause(true);
+        sound.sync_score(Some(&mut seq), 1.);
+        assert!(sound.score.is_none());
+        seq.pause(false);
+        sound.sync_score(Some(&mut seq), 1.);
+        let resumed = sound.score.clone().unwrap();
+        assert_eq!(resumed.target.load(Relaxed), 1);
+        sound.sync_score(None, 1.);
+        assert_eq!(resumed.target.load(Relaxed), STOP);
+    }
+
+    #[test]
+    fn score_corrects_drift_between_stereo_pairs() {
+        let clock = Arc::new(ScoreClock { target: AtomicU32::new(0), pace: Dial::default() });
+        clock.pace.set(1.);
+        let mut score = Score { pcm: &[0, 64, 0, 192], clock: clock.clone(), at: RATE as f64, last: RATE, right: false };
+        assert_eq!(score.next(), Some(0.5));
+        assert_eq!(score.next(), Some(-0.5));
+        // No new picture. Advancing past the drift threshold must not replay the pulse.
+        assert!(score.by_ref().take(RATE as usize).all(|v| v == 0.));
+        assert_eq!(score.next(), Some(0.));
+        clock.target.store(STOP, Relaxed);
+        assert_eq!(score.next(), Some(0.));
+        assert_eq!(score.next(), None);
+    }
+
+    #[test]
+    fn recorded_score_plays_a_pulse_once_at_the_scripted_pace() {
+        // A ten millisecond tone a quarter second into a one second score.
+        static PCM: [u8; RATE as usize * 4] = {
+            let mut pcm = [0; RATE as usize * 4];
+            let mut i = RATE as usize / 4;
+            while i < RATE as usize / 4 + RATE as usize / 100 {
+                pcm[4 * i + 1] = 32;
+                pcm[4 * i + 3] = 32;
+                i += 1;
+            }
+            pcm
+        };
+        for pace in [0.5, 1., 2.] {
+            let mut sound = Sound::default();
+            sound.record();
+            let mut seq = Sequence::new(1.).with_score(&PCM);
+            for _ in 0..60 {
+                sound.sync_score(Some(&mut seq), pace);
+                seq.advance(pace as f64 / 60., |_| {});
+                sound.tick(1. / 60.);
+                sound.advance(1. / 60.);
+            }
+            let mix = sound.out.as_ref().unwrap().held.as_ref().unwrap();
+            let starts: Vec<_> = mix.chunks_exact(2).enumerate().filter_map(|(i, pair)| {
+                (pair[0] > 0.1 && (i == 0 || mix[2 * i - 2] <= 0.1)).then_some(i)
+            }).collect();
+            assert_eq!(starts.len(), 1, "pace {pace}: {starts:?}");
+            assert!(starts[0].abs_diff((RATE as f32 / 4. / pace) as usize) <= 1);
+        }
+    }
 
     fn loudness(s: &[f32]) -> f32 {
         (s.iter().map(|v| v * v).sum::<f32>() / s.len().max(1) as f32).sqrt()
