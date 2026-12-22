@@ -817,10 +817,9 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     println!("picture: {w} x {h} px, slices {} first, lighting {}", if args.top_first { "top" } else { "bottom" }, if args.lit { "on" } else { "off" });
     let (shared, bytes) = extras.shared();
     if shared > 0 {
-        println!("scenery in final frame: {shared} shared slices, {bytes} bytes uploaded");
+        println!("scenery in final frame: {shared} shared slices in {} runs, {bytes} bytes uploaded", extras.shared_runs());
         if let Some(n) = extras.shared_ended() {
-            let after = scene.objects.len() - n;
-            println!("sharing ended at object {n} ({}): it and the {} stored after it are drawn the ordinary way", assets.defs[scene.objects[n].def].id, after - 1);
+            println!("no room for more runs from object {n} ({}): store repeated objects next to each other to share the rest", assets.defs[scene.objects[n].def].id);
         }
     }
     println!("in view: {:.0} objects, {:.0} slices drawn per frame", mean(&seen), mean(&drawn));
@@ -1366,10 +1365,12 @@ impl Demo {
         draw(&mut self.renderer, &mut self.play, &told, &self.instances, &self.solid, &self.effects, Some((&view, scale < 1.0)));
         self.renderer.queue.present(texture);
         self.frame += 1;
+        // for the title only, so the frame does not wait for them
         if self.frame % 30 == 0 {
-            if let Some(p) = self.renderer.pass_times() {
-                self.gpu_ms = p.iter().sum();
-            }
+            self.renderer.ask_pass_times();
+        }
+        if let Some(p) = self.renderer.take_pass_times() {
+            self.gpu_ms = p.iter().sum();
         }
 
         self.tally.0 += 1;
