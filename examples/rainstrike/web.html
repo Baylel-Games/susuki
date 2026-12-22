@@ -25,12 +25,15 @@ h1 span { color:#ff4353; }
   <noscript>Enable JavaScript to play.</noscript>
 </div>
 <script type="module">
+import { gpuProblem, watchStart } from "./gpu.js?v=__BUILD_ID__";
 const game = document.querySelector("#game");
 const boot = document.querySelector("#boot");
 const status = document.querySelector("#status");
 let paused = false;
 window.rainstrikePause = value => { paused = value; };
+let started = () => {};
 window.rainstrikeReady = () => {
+  started();
   boot.remove();
   game.focus({preventScroll:true});
 };
@@ -52,12 +55,13 @@ function fail(error) {
   console.error(error);
   status.textContent = "Could not start Rainstrike. Check your connection and WebGPU support, then reload.";
 }
+const problem = await gpuProblem();
 if (location.protocol === "file:" || !window.isSecureContext) {
   status.textContent = "Open Rainstrike over HTTPS or on localhost to play.";
-} else if (!navigator.gpu) {
-  status.textContent = "Rainstrike needs a browser with WebGPU and hardware acceleration enabled.";
+} else if (problem) {
+  status.textContent = problem;
 } else {
-  addEventListener("unhandledrejection", e => fail(e.reason));
+  started = watchStart(fail);
   try {
     const { default: init } = await import("./rainstrike.js?v=__BUILD_ID__");
     await init({module_or_path:"./rainstrike_bg.wasm?v=__BUILD_ID__"});

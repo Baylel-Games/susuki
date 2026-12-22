@@ -1,5 +1,6 @@
 // The shared player initialises WebAssembly. Aegean Rally also needs its
 // garage pack at startup and loads car, road and engine data on demand.
+import { watchStart } from "./gpu.js"
 const game = document.querySelector("#game"), status = document.querySelector("#status");
 let raceFiles
 async function download({url,length},signal,progress){
@@ -245,11 +246,12 @@ window.virajStage=()=>Number(new URLSearchParams(location.search).get("stage"))|
 window.virajTurns=()=>new URLSearchParams(location.search).get("preview")==="turns" || location.pathname.includes("/953/turns/")
 window.virajZoom=on=>document.body.classList.toggle("turn-demo",on)
 window.virajPreview953=()=>new URLSearchParams(location.search).get("preview")==="953"
-window.virajReady=()=>{status.textContent="";game.focus()}
+window.virajReady=()=>{started();status.textContent="";game.focus()}
 addEventListener("keydown",enable)
 game.addEventListener("pointerdown",()=>{game.focus();enable()})
-function fail(e){status.textContent="Aegean Rally · "+(e?.message||e||"Could not start WebGPU.")}
-addEventListener("unhandledrejection",e=>fail(e.reason))
+// a crash in the game itself says only "unreachable": the console has the rest
+function fail(e){status.textContent="Aegean Rally · "+(e instanceof WebAssembly.RuntimeError?"The game stopped. Check that the browser's WebGPU works, then reload.":e?.message||e||"Could not start WebGPU.")}
+const started=watchStart(fail)
 export async function start(run) {
  const response = await fetch("./pkg/viraj/manifest.json")
  if (!response.ok) throw Error("Missing rally assets ("+response.status+")")

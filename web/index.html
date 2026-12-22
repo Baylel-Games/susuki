@@ -49,7 +49,7 @@
   <img class="logo" src="img/logo.svg" alt="Susuki">
   <h1>An agent-friendly game engine for pixel-art games</h1>
   <p class="lead">Worlds built from sprite stacks, drawn on your GPU with WebGPU. Art, levels and games are all code and text files, and a coding agent can check its own work from the command line. The demos below run entirely in your browser.</p>
-  <p id="nogpu">This browser does not have WebGPU turned on, so the demos cannot start here. They run in current Chrome and Edge, and in Safari and Firefox versions that have WebGPU.</p>
+  <p id="nogpu" role="status"></p>
   <div class="games">
     <a class="game" href="play.html?game=field">
       <img src="img/field.png" alt="A swordsman fights bandits in a shrine yard">
@@ -106,7 +106,11 @@
   </section>
   <p class="note">Keyboard, mouse or gamepad. A prototype by Baylel Games. <a href="https://github.com/Baylel-Games/susuki" style="color:#7cce76">Source on GitHub</a>, <a href="https://github.com/Baylel-Games/susuki/releases/tag/v0.1.0" style="color:#7cce76">release 0.1.0</a>. <a href="lab.html" style="color:#7cce76">Engine test page</a>: every feature as a small live scene.</p>
 </main>
-<script>if (!navigator.gpu) document.getElementById("nogpu").style.display = "block";</script>
+<script type="module">
+  import { gpuProblem } from "./gpu.js";
+  const problem = await gpuProblem(), note = document.getElementById("nogpu");
+  if (problem) { note.textContent = problem; note.style.display = "block"; }
+</script>
 <script>
   const tabs = [...document.querySelectorAll("[role=tab]")], copy = document.getElementById("copy");
   const panel = (tab) => document.getElementById(tab.getAttribute("aria-controls"));

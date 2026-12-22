@@ -40,7 +40,8 @@ run("wasm-bindgen", ["--target", "web", "--no-typescript", "--out-dir", out,
   path.join(process.env.CARGO_TARGET_DIR || "target", target, "release/examples/rainstrike.wasm")]);
 
 // Relative URLs allow a domain root, a project path or an embedded game page.
-const assets = ["rainstrike.js", "rainstrike_bg.wasm"];
+fs.copyFileSync(path.join(root, "web/gpu.js"), path.join(out, "gpu.js"));
+const assets = ["rainstrike.js", "rainstrike_bg.wasm", "gpu.js"];
 const hash = createHash("sha256");
 for (const name of assets) hash.update(fs.readFileSync(path.join(out, name)));
 const rev = hash.digest("hex").slice(0, 12);

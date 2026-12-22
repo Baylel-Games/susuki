@@ -30,8 +30,10 @@
   new MutationObserver(() => { if (status.textContent) tell("error", { text: status.textContent }); }).observe(status, { childList: true, characterData: true, subtree: true });
   addEventListener("click", () => canvas.focus());
 
-  if (!navigator.gpu) {
-    status.textContent = "This browser does not have WebGPU.";
+  const { gpuProblem } = await import("./gpu.js");
+  const problem = await gpuProblem();
+  if (problem) {
+    status.textContent = problem;
   } else {
     try {
       const { default: init } = await import("./pkg/lab.js");
