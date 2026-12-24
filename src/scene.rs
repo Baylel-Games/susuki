@@ -443,6 +443,9 @@ pub struct Scene {
     /// pattern (`Scene::dither`), 0 to 3. 0, the usual, is a hard edge. Shadows darken the ground and whatever is
     /// painted on it either way: a marking under a shadow stays readable.
     pub shadow_edge: f32,
+    /// Project rigid, stationary, unbatched objects from their full stacks in
+    /// emit_with. Animated and swaying objects keep their usual footprints.
+    pub project_shadows: bool,
     pub wind: Wind,
     /// Filled by whoever moves the things that push: clear it and push the current ones each frame.
     /// Only the first `render::MAX_PUSHERS` (16) reach the GPU.
@@ -586,6 +589,7 @@ impl Scene {
             dither: Dither::default(),
             tiles: None,
             shadow_edge: 0.0,
+            project_shadows: false,
             wind: Wind::default(),
             pushers: Vec::new(),
             pusher_object: None,
@@ -854,6 +858,9 @@ impl Scene {
     }
 
     fn emit_all(&self, assets: &Assets, cam: &Camera, opts: &Options, out: &mut Vec<Instance>, mut extras: Option<&mut Extras>, shot: Option<&Shot>) -> usize {
+        if let Some(extra) = extras.as_deref_mut() {
+            extra.casters.clear();
+        }
         out.clear();
         let (cc, cs) = (cam.angle.cos(), cam.angle.sin());
         let mut seen = 0;
@@ -907,6 +914,12 @@ impl Scene {
             let tilted = extras.is_some() && (o.pitch != 0.0 || o.roll != 0.0);
             let r = (def.radius + 4.0 + if tilted { def.top as f32 * SLICE_THICK } else if sway > 0.0 { def.top as f32 * opts.spacing } else { 0.0 }) * o.scale.max(1.0);
             let tall = def.top as f32 * opts.spacing * o.scale.max(1.0) + o.alt + 8.0;
+            let project = self.project_shadows && extras.is_some() && actor.is_none()
+                && matches!(o.motion, Motion::Still) && sway == 0.0 && !tilted
+                && o.opacity == 1.0 && o.tint == [255; 3] && def.parts.is_empty()
+                && def.bob.is_none() && def.paints[o.paint].frames.len() == 1;
+            // A stack outside the ordinary camera can cast into it from any side.
+            let r = if project { r + tall } else { r };
             let low = 3.0 + o.alt * SHADOW_SLOPE;
             if sx + r + low < 0.0 || sx - r > cam.view[0] || sy + r + low < 0.0 || sy - r - tall > cam.view[1] {
                 continue;
@@ -925,6 +938,16 @@ impl Scene {
                 }
                 sharing = false;
                 extra.batch.ended = n;
+            }
+            if let Some(extra) = extras.as_deref_mut().filter(|_| project) {
+                let start = out.len();
+                emit_object(def, o, t, cam.angle, opts, false, out);
+                extra.casters.extend(out[start..].iter().map(|&slice| {
+                    let mut caster = slice;
+                    caster.ltd[1] = 0.0; // Lamp phases do not change the silhouette.
+                    caster
+                }));
+                continue;
             }
             let Some(extras) = extras.as_deref_mut().filter(|_| slab) else {
                 emit_object(def, o, t, cam.angle, opts, shadow, out);
@@ -1586,6 +1609,25 @@ mod tests {
         assert_eq!(extras.shared().0, 2 * count);
         assert_eq!(tail.len(), 2 * count);
         assert!(tail[0].ltd[3] >= 0.0 && tail[count].ltd[3] < 0.0);
+    }
+
+    #[test]
+    fn projected_shadows_keep_movers_out_of_the_cache() {
+        let a = assets();
+        let (cam, opts) = camera();
+        let tree = Object { def: a.def("pine").unwrap(), pos: [100.; 2], sway: Some(0.), ..Object::default() };
+        let mut scene = Scene::new(vec![tree.clone(), Object { motion: Motion::Free, ..tree }],
+            [200.; 2], None, Effects::default());
+        let (mut out, mut extras) = (Vec::new(), Extras::default());
+        scene.project_shadows = true;
+        scene.emit_with(&a, &cam, &opts, &mut out, &mut extras);
+        assert!(!extras.casters.is_empty());
+        assert_eq!(out.len(), extras.casters.len() * 2 + 1);
+        assert_eq!(out.iter().filter(|s| s.misc[3] & FLAG_SHADOW != 0).count(), 1);
+        scene.project_shadows = false;
+        scene.emit_with(&a, &cam, &opts, &mut out, &mut extras);
+        assert!(extras.is_empty());
+        assert_eq!(out.iter().filter(|s| s.misc[3] & FLAG_SHADOW != 0).count(), 2);
     }
 
     // Needs a graphics adapter. Exercise the real shader, including partial

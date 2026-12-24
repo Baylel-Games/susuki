@@ -13,6 +13,7 @@
 //!
 //! The picture is low-res on purpose: one picture pixel is one slice pixel, as in the skill's viewer.
 
+mod shadows;
 mod stacks;
 
 use crate::assets::{Assets, ATLAS_W};
@@ -107,6 +108,9 @@ pub struct Slab {
 #[derive(Default)]
 pub struct Extras {
     pub(crate) batch: stacks::Batch,
+    /// Rigid upright slices projected onto the ground by the GPU. Each
+    /// entry is a body slice, without its ordinary footprint.
+    pub casters: Vec<Instance>,
     /// Slices of solid objects that are tinted or tilted.
     pub slabs: Vec<Slab>,
     /// Slices of see-through objects.
@@ -119,7 +123,7 @@ pub struct Extras {
 
 impl Extras {
     pub fn is_empty(&self) -> bool {
-        self.batch.slices == 0 && self.slabs.is_empty() && self.see_through.is_empty() && self.sprites.is_empty()
+        self.casters.is_empty() && self.batch.slices == 0 && self.slabs.is_empty() && self.see_through.is_empty() && self.sprites.is_empty()
     }
     /// Logical layer count and upload size of the shared scenery.
     pub fn shared(&self) -> (usize, usize) {
@@ -272,6 +276,7 @@ pub struct Renderer {
     slices: wgpu::RenderPipeline,
     slices_layout: wgpu::BindGroupLayout,
     stacks: Option<stacks::Gpu>,
+    shadows: Option<shadows::Shadows>,
     /// Solid sprites then effects, each with room for `.1` instances.
     sprite_buffers: [(wgpu::Buffer, usize); 2],
     sprites_bind: wgpu::BindGroup,
@@ -430,6 +435,10 @@ fn stamps(timing: &Option<(wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer)>, slot: u
     })
 }
 
+const SLICE_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Uint16x4, 5 => Sint16x4
+];
+
 fn slice_pipeline(
     device: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, entry: &str,
     topology: wgpu::PrimitiveTopology, stride: u64, attributes: &[wgpu::VertexAttribute],
@@ -518,10 +527,9 @@ impl Renderer {
         });
         let blit_module = device.create_shader_module(wgpu::include_wgsl!("shaders/blit.wgsl"));
 
-        let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Uint16x4, 5 => Sint16x4];
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("slices"), bind_group_layouts: &[Some(&slices_layout)], immediate_size: 0 });
         let slices = slice_pipeline(&device, &pl, &slices_module, "vs", wgpu::PrimitiveTopology::TriangleStrip,
-            std::mem::size_of::<Instance>() as u64, &attributes);
+            std::mem::size_of::<Instance>() as u64, &SLICE_ATTRIBUTES);
         // Tinted, see-through and tilted objects: slices.wgsl again with slabs.wgsl after it, which has their entry
         // points. They write the depth themselves, so the plain slices keep a pipeline that does not.
         let slabs_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -738,6 +746,7 @@ impl Renderer {
             slices,
             slices_layout,
             stacks: None,
+            shadows: None,
             sprite_buffers,
             sprites_bind,
             sprite_atlas,
@@ -941,8 +950,14 @@ impl Renderer {
         })
     }
 
-    /// Shared scenery, slabs and see-through sprites for the next `draw`. Call this before each frame that has any.
+    /// Shadow casters, shared scenery, slabs and see-through sprites for the next `draw`. Call this before each frame that has any.
     pub fn set_extras(&mut self, extras: &Extras) {
+        if !extras.casters.is_empty() && self.shadows.is_none() {
+            self.shadows = Some(shadows::Shadows::new(self));
+        }
+        if let Some(shadows) = &mut self.shadows {
+            shadows.prepare(&self.device, &self.queue, &extras.casters);
+        }
         // Games using ordinary slices never compile the extra pipeline.
         if extras.batch.slices != 0 && self.stacks.is_none() {
             self.stacks = Some(stacks::Gpu::new(&self.device, &self.slices_layout));
@@ -997,7 +1012,7 @@ impl Renderer {
         let (sw, sh) = (w.div_ceil(8), h.div_ceil(8));
         let view = |t: &wgpu::Texture| t.create_view(&Default::default());
         let colour = view(&make("colour", COLOUR, w, h, drawn));
-        let info = view(&make("info", INFO, w, h, drawn));
+        let info = view(&make("info", INFO, w, h, drawn | wgpu::TextureUsages::COPY_DST));
         let depth = view(&make("depth", DEPTH, w, h, wgpu::TextureUsages::RENDER_ATTACHMENT));
         let lamps = view(&make("lamps", LAMPS, sw, sh, drawn));
         let spread = view(&make("spread", LAMPS, sw, sh, drawn));
@@ -1084,6 +1099,8 @@ impl Renderer {
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let t = &self.targets;
+        let projected = self.shadows.as_mut().is_some_and(|shadows|
+            shadows.encode(&mut encoder, &self.device, &self.slices_bind, t.info.texture(), &globals));
         let views = Views { device: &self.device, queue: &self.queue, size: t.size, colour: &t.colour, info: &t.info, depth: &t.depth, picture: &t.picture_view };
         {
             let clear = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store };
@@ -1091,7 +1108,8 @@ impl Renderer {
                 label: Some("slices"),
                 color_attachments: &[
                     Some(wgpu::RenderPassColorAttachment { view: &t.colour, depth_slice: None, resolve_target: None, ops: clear }),
-                    Some(wgpu::RenderPassColorAttachment { view: &t.info, depth_slice: None, resolve_target: None, ops: clear }),
+                    Some(wgpu::RenderPassColorAttachment { view: &t.info, depth_slice: None, resolve_target: None,
+                        ops: if projected { wgpu::Operations { load: wgpu::LoadOp::Load, ..clear } } else { clear } }),
                 ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &t.depth,

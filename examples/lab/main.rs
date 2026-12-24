@@ -37,6 +37,7 @@ lab [options]
                     packs: objects of the shared pack beside objects of a second pack
                     combo: a falling pine, a ghost and a tilted car on ground tiles, with soft shadow edges
                     grove, grove-plain: a dense field with or without shared scenery layers
+                    shadows, footprints: compare GPU projection with ordinary shadows
                     cutscene: a cutscene over a running scene: the camera, an actor, cues and the handoff. PASS/FAIL
                     tiles: the ground tile demo level
                     hud, director: the scenes of examples/hooks.rs (city and director)
@@ -444,6 +445,16 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
         "cutscene" => cutscene(assets),
         "grove" => grove(assets, true),
         "grove-plain" => grove(assets, false),
+        "shadows" | "footprints" => {
+            let mut objects = Vec::new();
+            for (i, id) in ["pine", "torii", "maple", "lantern", "shrine"].iter().enumerate() {
+                objects.push(Object { def: find(assets, id)?, pos: [100. + 105. * i as f32, 200.],
+                    sway: Some(0.), ..Object::default() });
+            }
+            let mut scene = on_grass(Scene::new(objects, [640., 360.], None, Effects::default()));
+            scene.project_shadows = args.scene.as_deref() == Some("shadows");
+            Ok(Setup::new(scene))
+        }
         "tiles" => Ok(Setup::new(Level::load(Path::new("levels/tiles.json"))?.scene(assets)?)),
         "hud" => hooks::build("city", args, assets),
         "director" => hooks::build("director", args, assets),
