@@ -421,6 +421,9 @@ pub struct Scene {
     /// call and a frame has at most 256, so store repeated single-frame objects together.
     /// Faded, tinted or tilted props still go into the slab buffers. Off by default.
     pub share_scenery: bool,
+    /// With share_scenery, also batch moving and animated single-body models.
+    /// Leave off when Play::frame needs their individual slices.
+    pub share_moving: bool,
     pub world: [f32; 2],
     pub streets: Option<Streets>,
     /// The field scene's ground; `None` everywhere else.
@@ -444,6 +447,9 @@ pub struct Scene {
     /// pattern (`Scene::dither`), 0 to 3. 0, the usual, is a hard edge. Shadows darken the ground and whatever is
     /// painted on it either way: a marking under a shadow stays readable.
     pub shadow_edge: f32,
+    /// Project rigid, stationary, unbatched objects from their full stacks in
+    /// emit_with. Animated and swaying objects keep their usual footprints.
+    pub project_shadows: bool,
     pub wind: Wind,
     /// Filled by whoever moves the things that push: clear it and push the current ones each frame.
     /// Only the first `render::MAX_PUSHERS` (16) reach the GPU.
@@ -575,6 +581,7 @@ impl Scene {
         Scene {
             objects,
             share_scenery: false,
+            share_moving: false,
             world,
             streets,
             meadow: None,
@@ -587,6 +594,7 @@ impl Scene {
             dither: Dither::default(),
             tiles: None,
             shadow_edge: 0.0,
+            project_shadows: false,
             wind: Wind::default(),
             pushers: Vec::new(),
             pusher_object: None,
@@ -855,6 +863,9 @@ impl Scene {
     }
 
     fn emit_all(&self, assets: &Assets, cam: &Camera, opts: &Options, out: &mut Vec<Instance>, mut extras: Option<&mut Extras>, shot: Option<&Shot>) -> usize {
+        if let Some(extra) = extras.as_deref_mut() {
+            extra.casters.clear();
+        }
         out.clear();
         let (cc, cs) = (cam.angle.cos(), cam.angle.sin());
         let mut seen = 0;
@@ -908,6 +919,12 @@ impl Scene {
             let tilted = extras.is_some() && (o.pitch != 0.0 || o.roll != 0.0);
             let r = (def.radius + 4.0 + if tilted { def.top as f32 * SLICE_THICK } else if sway > 0.0 { def.top as f32 * opts.spacing } else { 0.0 }) * o.scale.max(1.0);
             let tall = def.top as f32 * opts.spacing * o.scale.max(1.0) + o.alt + 8.0;
+            let project = self.project_shadows && extras.is_some() && actor.is_none()
+                && matches!(o.motion, Motion::Still) && sway == 0.0 && !tilted
+                && o.opacity == 1.0 && o.tint == [255; 3] && def.parts.is_empty()
+                && def.bob.is_none() && def.paints[o.paint].frames.len() == 1;
+            // A stack outside the ordinary camera can cast into it from any side.
+            let r = if project { r + tall } else { r };
             let low = 3.0 + o.alt * SHADOW_SLOPE;
             if sx + r + low < 0.0 || sx - r > cam.view[0] || sy + r + low < 0.0 || sy - r - tall > cam.view[1] {
                 continue;
@@ -916,16 +933,27 @@ impl Scene {
             let slab = tilted || o.opacity < 1.0 || o.tint != [255; 3];
             if let Some(extra) = extras.as_deref_mut().filter(|_| sharing && !slab && actor.is_none()) {
                 // Drawn after the ordinary slices written so far and before the next ones, to preserve depth ties.
-                if matches!(o.motion, Motion::Still) && o.scale == 1.0 && o.alt == 0.0 && o.flash == 0.0
+                if (self.share_moving || matches!(o.motion, Motion::Still)) && o.scale == 1.0 && o.alt == 0.0 && o.flash == 0.0
                     && o.sway.is_none() && o.solid.is_none() && def.parts.is_empty() && def.bob.is_none()
-                    && def.paints[o.paint].frames.len() == 1 {
+                    && (self.share_moving || def.paints[o.paint].frames.len() == 1) {
                     if extra.batch.has_room(out.len()) {
-                        extra.batch.add(out.len(), (o.def, o.paint), o.pos, o.turn + cam.angle, t, &mut extra.scratch,
+                        let frame = frame_index(def.paints[o.paint].frames.len(), t, def.fps);
+                        extra.batch.add(out.len(), (o.def, o.paint, frame), o.pos, o.turn + cam.angle, t, &mut extra.scratch,
                             |v| emit_object(def, o, t, cam.angle, opts, true, v));
                         continue;
                     }
                     extra.batch.ended = extra.batch.ended.or(n);
                 }
+            }
+            if let Some(extra) = extras.as_deref_mut().filter(|_| project) {
+                let start = out.len();
+                emit_object(def, o, t, cam.angle, opts, false, out);
+                extra.casters.extend(out[start..].iter().map(|&slice| {
+                    let mut caster = slice;
+                    caster.ltd[1] = 0.0; // Lamp phases do not change the silhouette.
+                    caster
+                }));
+                continue;
             }
             let Some(extras) = extras.as_deref_mut().filter(|_| slab) else {
                 emit_object(def, o, t, cam.angle, opts, shadow, out);
@@ -957,8 +985,12 @@ const SHADOW_SLOPE: f32 = 0.3;
 const SHADOW_SWAY: f32 = 0.25;
 
 fn frame(sheets: &[Sheet], t: f32, fps: f32) -> &Sheet {
+    &sheets[frame_index(sheets.len(), t, fps)]
+}
+
+fn frame_index(count: usize, t: f32, fps: f32) -> usize {
     // a clock that runs backwards (`Object::speed` below 0) goes through the frames backwards, round and round
-    &sheets[((t * fps + 1e-4).floor() as i64).rem_euclid(sheets.len() as i64) as usize]
+    ((t * fps + 1e-4).floor() as i64).rem_euclid(count as i64) as usize
 }
 
 fn round(v: f32) -> f32 {
@@ -1526,6 +1558,59 @@ mod tests {
     }
 
     #[test]
+    fn moving_models_share_only_matching_animation_frames() {
+        let a = assets();
+        let def = a.def("swordsman-run").unwrap();
+        assert!(a.defs[def].paints[0].frames.len() > 1);
+        let (cam, opts) = camera();
+        let objects = [0., 0.1, 0.].map(|phase| Object {
+            def, phase, motion: Motion::Free, pos: [100.; 2], ..Object::default()
+        });
+        let mut scene = Scene::new(objects.into(), [200.; 2], None, Effects::default());
+        scene.share_scenery = true;
+        scene.share_moving = true;
+        let (mut plain, mut tail, mut extras) = (Vec::new(), Vec::new(), Extras::default());
+        for time in [-0.5, 0.5, 1.5] {
+            scene.time = time;
+            scene.objects[0].pos[0] += 2.;
+            scene.emit(&a, &cam, &opts, &mut plain);
+            scene.emit_with(&a, &cam, &opts, &mut tail, &mut extras);
+            assert!(tail.is_empty() && !plain.is_empty());
+            assert_eq!(bytemuck::cast_slice::<Instance, u8>(&plain),
+                bytemuck::cast_slice::<Instance, u8>(&extras.batch.expand(&tail)));
+        }
+    }
+
+    // A crowd with somebody in it who cannot be shared, and a tree that casts a projected shadow: both part the runs, and
+    // the runners after them are shared again.
+    #[test]
+    fn moving_models_are_shared_again_after_an_ordinary_object() {
+        let a = assets();
+        let (cam, opts) = camera();
+        let runner = |phase| Object { def: a.def("swordsman-run").unwrap(), phase, motion: Motion::Free, pos: [100.; 2], ..Object::default() };
+        let flashing = Object { flash: 0.5, ..runner(0.) };
+        let tree = Object { def: a.def("pine").unwrap(), pos: [100.; 2], sway: Some(0.), ..Object::default() };
+        let mut scene = Scene::new(vec![runner(0.), runner(0.1), flashing, runner(0.), tree, runner(0.1)], [200.; 2], None, Effects::default());
+        scene.share_scenery = true;
+        scene.share_moving = true;
+        let (mut plain, mut tail, mut extras) = (Vec::new(), Vec::new(), Extras::default());
+        for project in [false, true] {
+            scene.project_shadows = project;
+            scene.emit_with(&a, &cam, &opts, &mut tail, &mut extras);
+            assert_eq!((extras.shared_runs(), extras.shared_ended()), (3, None));
+            assert_eq!(extras.casters.is_empty(), !project);
+            let shared = extras.batch.expand(&tail);
+            if project {
+                // the same without the tree's footprint, which the projection replaces
+                assert_eq!(shared.len() + 1, plain.len());
+            } else {
+                scene.emit(&a, &cam, &opts, &mut plain);
+                assert_eq!(bytemuck::cast_slice::<Instance, u8>(&plain), bytemuck::cast_slice::<Instance, u8>(&shared));
+            }
+        }
+    }
+
+    #[test]
     fn shared_scenery_preserves_order_and_all_slice_inputs_across_frames() {
         let assets = assets();
         let (mut cam, mut opts) = camera();
@@ -1607,6 +1692,25 @@ mod tests {
         assert_eq!(bytemuck::cast_slice::<Instance, u8>(&plain), bytemuck::cast_slice::<Instance, u8>(&extras.batch.expand(&tail)));
     }
 
+    #[test]
+    fn projected_shadows_keep_movers_out_of_the_cache() {
+        let a = assets();
+        let (cam, opts) = camera();
+        let tree = Object { def: a.def("pine").unwrap(), pos: [100.; 2], sway: Some(0.), ..Object::default() };
+        let mut scene = Scene::new(vec![tree.clone(), Object { motion: Motion::Free, ..tree }],
+            [200.; 2], None, Effects::default());
+        let (mut out, mut extras) = (Vec::new(), Extras::default());
+        scene.project_shadows = true;
+        scene.emit_with(&a, &cam, &opts, &mut out, &mut extras);
+        assert!(!extras.casters.is_empty());
+        assert_eq!(out.len(), extras.casters.len() * 2 + 1);
+        assert_eq!(out.iter().filter(|s| s.misc[3] & FLAG_SHADOW != 0).count(), 1);
+        scene.project_shadows = false;
+        scene.emit_with(&a, &cam, &opts, &mut out, &mut extras);
+        assert!(extras.is_empty());
+        assert_eq!(out.iter().filter(|s| s.misc[3] & FLAG_SHADOW != 0).count(), 2);
+    }
+
     // Needs a graphics adapter. Exercise the real shader, including partial
     // blocks, equal depths, an ordinary walker and an empty frame after reuse.
     #[test]
@@ -1639,6 +1743,14 @@ mod tests {
             };
             let plain = draw(false);
             let shared = draw(true);
+            let cold = renderer.shared_upload_bytes();
+            scene.objects[0].phase += 0.25;
+            scene.emit_with(&assets, &cam, &opts, &mut instances, &mut extras);
+            renderer.set_extras(&extras);
+            let warm = renderer.shared_upload_bytes();
+            assert!(warm > 0 && warm < cold);
+            renderer.draw(&globals, &instances, &[], &[], None);
+            assert!(renderer.read_picture() == shared);
             assert!(plain == shared, "shared scenery changed pixels at angle {angle}");
             assert!(empty != plain);
             renderer.draw(&globals, &[], &[], &[], None);

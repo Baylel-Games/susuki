@@ -1,6 +1,5 @@
-//! Instance repeated upright scenery without sending a separate copy of every
-//! layer. A template lasts one frame so changing tilt, assets or draw order
-//! never leaves stale layers. Wind, lighting and pushers use the normal shaders.
+//! Rebuild the visible model table in draw order. Compare the packed layers
+//! with the resident GPU table so changes to assets, tilt or order are safe.
 use super::{Instance, Pod, Zeroable};
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
@@ -11,10 +10,10 @@ const BLOCK: u32 = 16;
 /// and draws the rest the ordinary way.
 pub(crate) const MAX_RUNS: usize = 256;
 
-/// Looks up two small numbers for every object in view, where the standard hasher's safety against chosen keys is wasted.
+/// Looks up three small numbers for every object in view, where the standard hasher's safety against chosen keys is wasted.
 #[derive(Default)]
-pub(crate) struct PairHasher(u64);
-impl std::hash::Hasher for PairHasher {
+pub(crate) struct ModelHasher(u64);
+impl std::hash::Hasher for ModelHasher {
     fn finish(&self) -> u64 {
         self.0
     }
@@ -55,7 +54,7 @@ struct Placement {
 
 #[derive(Default)]
 pub(crate) struct Batch {
-    models: HashMap<(usize, usize), (u32, u32), BuildHasherDefault<PairHasher>>,
+    models: HashMap<(usize, usize, usize), (u32, u32), BuildHasherDefault<ModelHasher>>,
     layers: Vec<Layer>,
     placements: Vec<Placement>,
     runs: Vec<Run>,
@@ -87,7 +86,7 @@ impl Batch {
     pub fn add(
         &mut self,
         before: usize,
-        model: (usize, usize),
+        model: (usize, usize, usize),
         pos: [f32; 2],
         angle: f32,
         time: f32,
@@ -102,7 +101,8 @@ impl Batch {
             scratch.clear();
             emit(scratch);
             self.layers.extend(scratch.iter().map(|s| Layer {
-                ltd: s.ltd,
+                // Time comes from Placement, even for animated sheets.
+                ltd: [s.ltd[0], 0.0, s.ltd[2], s.ltd[3]],
                 rect: s.rect.map(u32::from),
                 misc: s.misc.map(i32::from),
             }));
@@ -168,6 +168,8 @@ pub(super) struct Gpu {
     placements: Option<wgpu::Buffer>,
     count: u32,
     runs: Vec<Run>,
+    resident: Vec<u8>,
+    pub uploaded: usize,
 }
 impl Gpu {
     pub fn new(device: &wgpu::Device, slices: &wgpu::BindGroupLayout) -> Self {
@@ -228,9 +230,12 @@ impl Gpu {
             placements: None,
             count: 0,
             runs: Vec::new(),
+            resident: Vec::new(),
+            uploaded: 0,
         }
     }
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, batch: &Batch) {
+        self.uploaded = 0;
         self.count = batch.placements.len() as u32;
         self.runs.clone_from(&batch.runs);
         if self.count == 0 {
@@ -273,7 +278,15 @@ impl Gpu {
                 wgpu::BufferUsages::VERTEX,
             ));
         }
-        queue.write_buffer(&self.data.as_ref().unwrap().0, 0, layers);
+        // The only writer of this buffer is prepare. A larger allocation
+        // necessarily misses, since the resident bytes fit the old buffer.
+        if self.resident != layers {
+            queue.write_buffer(&self.data.as_ref().unwrap().0, 0, layers);
+            self.resident.clear();
+            self.resident.extend_from_slice(layers);
+            self.uploaded += layers.len();
+        }
+        self.uploaded += placements.len();
         queue.write_buffer(self.placements.as_ref().unwrap(), 0, placements);
     }
     /// Draws the runs, and with `ordinary(pass, from, to)` the ordinary slices that go between and after them.

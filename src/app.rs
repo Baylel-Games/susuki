@@ -815,9 +815,9 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     let pick = |q: f32| sorted[((sorted.len() - 1) as f32 * q) as usize];
     println!("scene: {} objects, {} slices stored, atlas {} x {}", scene.objects.len(), assets.slice_count, assets::ATLAS_W, assets.atlas_h);
     println!("picture: {w} x {h} px, slices {} first, lighting {}", if args.top_first { "top" } else { "bottom" }, if args.lit { "on" } else { "off" });
-    let (shared, bytes) = extras.shared();
+    let (shared, _) = extras.shared();
     if shared > 0 {
-        println!("scenery in final frame: {shared} shared slices in {} runs, {bytes} bytes uploaded", extras.shared_runs());
+        println!("scenery in final frame: {shared} shared slices in {} runs, {} bytes uploaded", extras.shared_runs(), renderer.shared_upload_bytes());
         if let Some(n) = extras.shared_ended() {
             println!("no room for more runs from object {n} ({}): store repeated objects next to each other to share the rest", assets.defs[scene.objects[n].def].id);
         }

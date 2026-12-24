@@ -11,6 +11,7 @@
   #status { position: fixed; left: 12px; bottom: 10px; color: #c8ccd4; font: 13px/1.4 system-ui, sans-serif; text-shadow: 0 1px 2px #000; }
   #back { position: fixed; right: 12px; bottom: 10px; color: #c8ccd4; font: 13px/1.4 system-ui, sans-serif; text-shadow: 0 1px 2px #000; }
   #load { position: fixed; inset: 0; display: grid; place-content: center; gap: 12px; justify-items: center; color: #dfe3ee; font: 15px system-ui, sans-serif; background: #14121f; }
+  #what { max-width: min(56ch, 86vw); text-align: center; line-height: 1.5; overflow-wrap: anywhere; }
   body.turn-demo canvas { transform: scale(2); }
   body.rally #status:not(:empty) { inset: 0; display: grid; place-items: center; background: #03070d; font: 16px monospace; }
   #bar { width: 260px; height: 8px; border: 1px solid #5a5674; }
@@ -23,6 +24,7 @@
 <div id="status"></div>
 <a id="back" href="./">About</a>
 <script type="module">
+  import { gpuProblem } from "./gpu.js";
   // The game is chosen by ?game=field; that part of the address is taken off again before the game
   // starts, because the game reads what is left as its own options (?day=0.9&rain=1).
   const games = {
@@ -48,8 +50,10 @@
     document.head.append(credits);
   }
   const fail = (text) => { load.style.display = "grid"; document.getElementById("bar").style.display = "none"; document.getElementById("what").textContent = text; back(); };
-  if (!navigator.gpu) {
-    fail("This browser does not have WebGPU, which the demo needs. Try a current Chrome or Edge.");
+  // asked before the download: the rally is large
+  const problem = await gpuProblem();
+  if (problem) {
+    fail(problem);
   } else {
     try {
       // download with a progress bar, then hand the bytes to the game
