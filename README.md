@@ -297,6 +297,11 @@ example. Games decide when to save and how to restore; the field keeps only its 
 
 - **One quad per slice.** By default each ordinary slice in view is one instance in a single draw call. Slices are trimmed
   to the rectangle their pixels cover and packed into one atlas.
+- **Projected ground shadows.** Set `scene.project_shadows = true` with `emit_with` and `set_extras` to project
+  rigid, stationary stacks opposite the screen light. The GPU stamps each slice into a single mask before lighting.
+  A fixed camera can reuse it while actors move. Changing the view, light direction or caster layers redraws it.
+  This costs an extra screen-sized RG16Uint texture and a copy per active frame. Shared batches, swaying or
+  animated objects, moving actors and slabs keep their existing shadows. Try the lab's Projected shadows tab.
 - **Repeated scenery can share its layers.** Normally the CPU writes one record for every slice of every object in view,
   every frame. With `scene.share_scenery = true`, still objects without frames, moving parts or a bob (grass, trees) send
   their layers once for each model and paint, and one small record for each object; the vertex shader does the rest.
