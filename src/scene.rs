@@ -415,9 +415,10 @@ impl Meadow {
 
 pub struct Scene {
     pub objects: Vec<Object>,
-    /// Opt in to sharing templates for the leading run of simple static
-    /// scenery in `emit_with`. Place repeated single-frame objects first. The first
-    /// incompatible ordinary object ends the run to preserve drawing order.
+    /// Opt in to sharing templates for runs of simple static scenery in
+    /// `emit_with`. An incompatible ordinary object in view ends a run and the next
+    /// compatible one starts another, to preserve drawing order. Each run is a draw
+    /// call and a frame has at most 256, so store repeated single-frame objects together.
     /// Faded, tinted or tilted props still go into the slab buffers. Off by default.
     pub share_scenery: bool,
     /// With share_scenery, also batch moving and animated single-body models.
@@ -891,7 +892,7 @@ impl Scene {
             }
             None => near.extend(0..self.objects.len() as u32),
         }
-        let mut sharing = self.share_scenery;
+        let sharing = self.share_scenery;
         // The scene's own objects, less the ones a shot hides, then the shot's actors. Only the originals come from
         // the grid: an actor may stand anywhere, and is culled where it is drawn.
         let originals = near.iter().map(|&n| n as usize).filter(|&n| shot.is_none_or(|f| !f.is_hidden(n))).map(|n| (Some(n), &self.objects[n], None));
@@ -931,18 +932,18 @@ impl Scene {
             seen += 1;
             let slab = tilted || o.opacity < 1.0 || o.tint != [255; 3];
             if let Some(extra) = extras.as_deref_mut().filter(|_| sharing && !slab && actor.is_none()) {
-                // Place these in one ordered draw before the regular instances.
-                // Stop at the first incompatible solid to preserve depth ties.
+                // Drawn after the ordinary slices written so far and before the next ones, to preserve depth ties.
                 if (self.share_moving || matches!(o.motion, Motion::Still)) && o.scale == 1.0 && o.alt == 0.0 && o.flash == 0.0
                     && o.sway.is_none() && o.solid.is_none() && def.parts.is_empty() && def.bob.is_none()
                     && (self.share_moving || def.paints[o.paint].frames.len() == 1) {
-                    let frame = frame_index(def.paints[o.paint].frames.len(), t, def.fps);
-                    extra.batch.add((o.def, o.paint, frame), o.pos, o.turn + cam.angle, t, &mut extra.scratch,
-                        |v| emit_object(def, o, t, cam.angle, opts, true, v));
-                    continue;
+                    if extra.batch.has_room(out.len()) {
+                        let frame = frame_index(def.paints[o.paint].frames.len(), t, def.fps);
+                        extra.batch.add(out.len(), (o.def, o.paint, frame), o.pos, o.turn + cam.angle, t, &mut extra.scratch,
+                            |v| emit_object(def, o, t, cam.angle, opts, true, v));
+                        continue;
+                    }
+                    extra.batch.ended = extra.batch.ended.or(n);
                 }
-                sharing = false;
-                extra.batch.ended = n;
             }
             if let Some(extra) = extras.as_deref_mut().filter(|_| project) {
                 let start = out.len();
@@ -1576,7 +1577,36 @@ mod tests {
             scene.emit_with(&a, &cam, &opts, &mut tail, &mut extras);
             assert!(tail.is_empty() && !plain.is_empty());
             assert_eq!(bytemuck::cast_slice::<Instance, u8>(&plain),
-                bytemuck::cast_slice::<Instance, u8>(&extras.batch.expand()));
+                bytemuck::cast_slice::<Instance, u8>(&extras.batch.expand(&tail)));
+        }
+    }
+
+    // A crowd with somebody in it who cannot be shared, and a tree that casts a projected shadow: both part the runs, and
+    // the runners after them are shared again.
+    #[test]
+    fn moving_models_are_shared_again_after_an_ordinary_object() {
+        let a = assets();
+        let (cam, opts) = camera();
+        let runner = |phase| Object { def: a.def("swordsman-run").unwrap(), phase, motion: Motion::Free, pos: [100.; 2], ..Object::default() };
+        let flashing = Object { flash: 0.5, ..runner(0.) };
+        let tree = Object { def: a.def("pine").unwrap(), pos: [100.; 2], sway: Some(0.), ..Object::default() };
+        let mut scene = Scene::new(vec![runner(0.), runner(0.1), flashing, runner(0.), tree, runner(0.1)], [200.; 2], None, Effects::default());
+        scene.share_scenery = true;
+        scene.share_moving = true;
+        let (mut plain, mut tail, mut extras) = (Vec::new(), Vec::new(), Extras::default());
+        for project in [false, true] {
+            scene.project_shadows = project;
+            scene.emit_with(&a, &cam, &opts, &mut tail, &mut extras);
+            assert_eq!((extras.shared_runs(), extras.shared_ended()), (3, None));
+            assert_eq!(extras.casters.is_empty(), !project);
+            let shared = extras.batch.expand(&tail);
+            if project {
+                // the same without the tree's footprint, which the projection replaces
+                assert_eq!(shared.len() + 1, plain.len());
+            } else {
+                scene.emit(&a, &cam, &opts, &mut plain);
+                assert_eq!(bytemuck::cast_slice::<Instance, u8>(&plain), bytemuck::cast_slice::<Instance, u8>(&shared));
+            }
         }
     }
 
@@ -1592,9 +1622,10 @@ mod tests {
                 phase: n as f32 * 0.1, ..Object::default()
             });
         }
-        // A moving object and the tree behind it must stay in the ordinary draw.
+        // A moving object stays in the ordinary draw and parts the scenery; the tree stored after it is shared again.
         objects.push(Object { def: assets.def("walker").unwrap(), motion: Motion::Free, pos: [100.0; 2], ..Object::default() });
         objects.push(Object { def: assets.def("pine").unwrap(), pos: [100.0; 2], ..Object::default() });
+        objects.push(Object { def: assets.def("walker").unwrap(), motion: Motion::Free, pos: [100.0; 2], ..Object::default() });
         let mut scene = Scene::new(objects, [200.0; 2], None, Effects::default());
         scene.regrid();
         let (mut plain, mut tail, mut extras) = (Vec::new(), Vec::new(), Extras::default());
@@ -1604,15 +1635,14 @@ mod tests {
             opts.top_first = top_first;
             scene.time += 0.25;
             scene.share_scenery = true;
-            assert_eq!(scene.emit(&assets, &cam, &opts, &mut plain), 50);
-            assert_eq!(scene.emit_with(&assets, &cam, &opts, &mut tail, &mut extras), 50);
+            assert_eq!(scene.emit(&assets, &cam, &opts, &mut plain), 51);
+            assert_eq!(scene.emit_with(&assets, &cam, &opts, &mut tail, &mut extras), 51);
             let (shared, bytes) = extras.shared();
             assert!(shared > 0 && bytes < shared * std::mem::size_of::<Instance>());
             assert_eq!(extras.slices() + tail.len(), plain.len());
             assert!(!tail.is_empty() && tail.iter().all(|s| s.anchor == [100.0; 2]));
-            assert_eq!(extras.shared_ended(), Some(48));
-            let mut expanded = extras.batch.expand();
-            expanded.extend_from_slice(&tail);
+            assert_eq!((extras.shared_runs(), extras.shared_ended()), (2, None));
+            let expanded = extras.batch.expand(&tail);
             assert_eq!(bytemuck::cast_slice::<Instance, u8>(&plain), bytemuck::cast_slice::<Instance, u8>(&expanded));
         }
         scene.share_scenery = false;
@@ -1639,9 +1669,27 @@ mod tests {
         let count = extras.slabs.len();
         assert!(count > 0);
         assert_eq!(extras.see_through.len(), count);
-        assert_eq!(extras.shared().0, 2 * count);
-        assert_eq!(tail.len(), 2 * count);
-        assert!(tail[0].ltd[3] >= 0.0 && tail[count].ltd[3] < 0.0);
+        // only the one with its own `solid` is ordinary; the tinted and see-through ones do not part the scenery
+        assert_eq!(extras.shared().0, 3 * count);
+        assert_eq!((extras.shared_runs(), extras.shared_ended()), (2, None));
+        assert_eq!(tail.len(), count);
+        assert!(tail[0].ltd[3] >= 0.0);
+    }
+
+    #[test]
+    fn finely_mixed_scenery_stops_sharing_when_the_runs_are_used_up() {
+        let assets = assets();
+        let (cam, opts) = camera();
+        let max = crate::render::MAX_RUNS;
+        let grass = || Object { def: assets.def("grass").unwrap(), pos: [100.0; 2], ..Object::default() };
+        let objects = (0..max + 10).flat_map(|_| [grass(), Object { sway: Some(0.2), ..grass() }]).collect();
+        let mut scene = Scene::new(objects, [200.0; 2], None, Effects::default());
+        let (mut plain, mut tail, mut extras) = (Vec::new(), Vec::new(), Extras::default());
+        scene.emit(&assets, &cam, &opts, &mut plain);
+        scene.share_scenery = true;
+        scene.emit_with(&assets, &cam, &opts, &mut tail, &mut extras);
+        assert_eq!((extras.shared_runs(), extras.shared_ended()), (max, Some(2 * max)));
+        assert_eq!(bytemuck::cast_slice::<Instance, u8>(&plain), bytemuck::cast_slice::<Instance, u8>(&extras.batch.expand(&tail)));
     }
 
     #[test]
@@ -1671,7 +1719,7 @@ mod tests {
         let assets = assets();
         let (mut cam, mut opts) = camera();
         let mut renderer = crate::app::headless(&assets, (400, 300)).unwrap();
-        let objects = ["pine", "maple", "grass", "pine", "walker"].iter().enumerate().map(|(i, id)| Object {
+        let objects = ["pine", "maple", "walker", "grass", "pine", "walker"].iter().enumerate().map(|(i, id)| Object {
             def: assets.def(id).unwrap(), pos: [80.0 + 8.0 * i as f32, 100.0],
             turn: i as f32 * 0.3, ..Object::default()
         }).collect();

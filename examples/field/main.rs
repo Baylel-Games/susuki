@@ -253,12 +253,14 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
             } else {
                 field::build(assets, 7)?
             };
+            scene.share_scenery = true;
             let (game, auto) = Game::field(assets, &mut scene, stage)?;
             let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Auto(auto), first_screen(args), settings(args)));
             Ok(Setup { play: Some(play), keep_in: true, scale: 3.0, tilt: 30.0, ..Setup::new(scene) })
         }
         shot if shot.starts_with("reel-") => {
             let (mut scene, stage) = field::from_level(&Level::load(std::path::Path::new(LEVEL))?, assets)?;
+            scene.share_scenery = true;
             let (mut game, _) = Game::field(assets, &mut scene, stage)?;
             let reel = Reel::new(&shot["reel-".len()..], &mut game, &mut scene)?;
             // the music is laid under the whole cut, not under each shot

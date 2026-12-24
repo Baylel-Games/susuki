@@ -395,7 +395,8 @@ fn light(pos: vec4<f32>, fx: bool, see_through: bool) -> vec4<f32> {
     if (fx) { acc = halo_fx(p); } else { acc = halo(p); }
   }
   let m = max(acc.r, max(acc.g, acc.b));
-  let ground = tiles_over(floor_colour(pos.xy), pos.xy);
+  var ground = vec3<f32>(0.0);
+  if (!object) { ground = tiles_over(floor_colour(pos.xy), pos.xy); }   // an object pixel never shows it
   let ordered = g.weather.z > 0.5 && !object;
   let speck = grain(pos.xy, ordered);
 

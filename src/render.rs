@@ -15,9 +15,12 @@
 
 mod shadows;
 mod stacks;
+#[cfg(test)]
+pub(crate) use stacks::MAX_RUNS;
 
 use crate::assets::{Assets, ATLAS_W};
 use bytemuck::{Pod, Zeroable};
+use std::sync::{Arc, OnceLock};
 use wgpu::util::DeviceExt;
 
 /// The formats of what a frame is drawn into, for a game that draws a pass of its own (`Renderer::draw_with`).
@@ -129,8 +132,13 @@ impl Extras {
     pub fn shared(&self) -> (usize, usize) {
         (self.batch.slices, self.batch.bytes())
     }
-    /// The object in view that ended the shared scenery, an index into `Scene::objects`: it and what is stored after
-    /// it were drawn the ordinary way. `None` when everything that could be shared was, or nothing is shared.
+    /// How many runs the shared scenery is drawn in. Each is a draw call; objects that cannot be shared part them.
+    pub fn shared_runs(&self) -> usize {
+        self.batch.runs()
+    }
+    /// The first object in view, an index into `Scene::objects`, that could have been shared but was not, because
+    /// the frame had its 256 runs already: store repeated objects next to each other. `None` when everything that
+    /// could be shared was, or nothing is shared.
     pub fn shared_ended(&self) -> Option<usize> {
         self.batch.ended
     }
@@ -312,6 +320,9 @@ pub struct Renderer {
     tiles: crate::tiles::TileGpu,
     /// Timestamp queries around the passes, when the adapter has them.
     timing: Option<(wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer)>,
+    /// Pass times on their way from the GPU: set to whether they came, and whether that frame had an effects pass.
+    /// The last buffer of `timing` must be left alone until they are taken.
+    asked: Option<(Arc<OnceLock<bool>>, bool)>,
     pub max_size: u32,
     /// The font picture, for a second UI.
     font: wgpu::TextureView,
@@ -773,6 +784,7 @@ impl Renderer {
             ui,
             tiles,
             timing,
+            asked: None,
             max_size,
             font: font_view,
             hud: None,
@@ -1126,14 +1138,18 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if let Some(stacks) = &mut self.stacks {
-                stacks.draw(&mut pass, &self.slices_bind);
-            }
-            if !instances.is_empty() {
-                pass.set_pipeline(&self.slices);
-                pass.set_bind_group(0, &self.slices_bind, &[]);
-                pass.set_vertex_buffer(0, self.instances.slice(..));
-                pass.draw(0..4, 0..instances.len() as u32);
+            let count = instances.len() as u32;
+            let ordinary = |pass: &mut wgpu::RenderPass, from: u32, to: u32| {
+                if from < to {
+                    pass.set_pipeline(&self.slices);
+                    pass.set_bind_group(0, &self.slices_bind, &[]);
+                    pass.set_vertex_buffer(0, self.instances.slice(..));
+                    pass.draw(0..4, from..to);
+                }
+            };
+            match &mut self.stacks {
+                Some(stacks) => stacks.draw(&mut pass, &self.slices_bind, count, ordinary),
+                None => ordinary(&mut pass, 0, count),
             }
             if slabs > 0 {
                 pass.set_pipeline(&self.slabs);
@@ -1253,7 +1269,7 @@ impl Renderer {
         if let Some((view, _)) = window {
             self.hud_pass(&mut encoder, view);
         }
-        if let Some((set, resolve, read)) = &self.timing {
+        if let (Some((set, resolve, read)), None) = (&self.timing, &self.asked) {
             // the effects pass has the last two queries; a frame without one leaves them unwritten and unread
             let passes = if self.fx_drawn { PASSES } else { PASSES - 1 } as u32;
             encoder.resolve_query_set(set, 0..passes * 2, resolve, 0);
@@ -1268,17 +1284,42 @@ impl Renderer {
     }
 
     /// Milliseconds the GPU spent in the slices (with the solid sprites), lamps, spread, light and effects passes
-    /// of the last frame; 0 for effects when there were none. Blocks.
-    pub fn pass_times(&self) -> Option<[f32; PASSES]> {
-        let (_, _, read) = self.timing.as_ref()?;
-        read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    /// of the last frame; 0 for effects when there were none. Blocks: a game that is running uses `ask_pass_times`.
+    pub fn pass_times(&mut self) -> Option<[f32; PASSES]> {
+        self.ask_pass_times();
         self.wait();
+        self.take_pass_times()
+    }
+
+    /// Asks for the pass times of the last frame drawn, without waiting for them: `take_pass_times` has them a few
+    /// frames later. Does nothing while earlier ones are still on their way.
+    pub fn ask_pass_times(&mut self) {
+        if let (Some((_, _, read)), None) = (&self.timing, &self.asked) {
+            let came = Arc::new(OnceLock::new());
+            let tell = came.clone();
+            read.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tell.set(result.is_ok());
+            });
+            self.asked = Some((came, self.fx_drawn));
+        }
+    }
+
+    /// The times `ask_pass_times` asked for, once, when they have come. Never waits.
+    pub fn take_pass_times(&mut self) -> Option<[f32; PASSES]> {
+        let (came, fx_drawn) = self.asked.as_ref()?;
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        let (ok, fx_drawn) = (*came.get()?, *fx_drawn);
+        self.asked = None;
+        let (_, _, read) = self.timing.as_ref()?;
+        if !ok {
+            return None;
+        }
         let mut out = [0f32; PASSES];
         {
             let view = read.slice(..).get_mapped_range().expect("timing buffer is mapped");
             let ticks: &[u64] = bytemuck::cast_slice(&view);
             let ns = self.queue.get_timestamp_period();
-            let passes = if self.fx_drawn { PASSES } else { PASSES - 1 };
+            let passes = if fx_drawn { PASSES } else { PASSES - 1 };
             for (n, o) in out.iter_mut().enumerate().take(passes) {
                 *o = ticks[n * 2 + 1].wrapping_sub(ticks[n * 2]) as f32 * ns / 1e6;
             }

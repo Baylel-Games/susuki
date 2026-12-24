@@ -2,9 +2,37 @@
 //! with the resident GPU table so changes to assets, tilt or order are safe.
 use super::{Instance, Pod, Zeroable};
 use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
 use wgpu::util::DeviceExt;
 
 const BLOCK: u32 = 16;
+/// Runs of shared scenery in one frame. Each costs a draw call, so a scene that mixes its objects finely stops here
+/// and draws the rest the ordinary way.
+pub(crate) const MAX_RUNS: usize = 256;
+
+/// Looks up three small numbers for every object in view, where the standard hasher's safety against chosen keys is wasted.
+#[derive(Default)]
+pub(crate) struct ModelHasher(u64);
+impl std::hash::Hasher for ModelHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|&b| self.write_usize(b as usize));
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.0 = (self.0.rotate_left(5) ^ n as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+/// Shared scenery with no ordinary slice in between.
+#[derive(Clone, Copy)]
+struct Run {
+    /// How many ordinary slices are drawn before it.
+    before: u32,
+    /// Its first placement; it goes on to the next run's.
+    first: u32,
+}
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -26,11 +54,13 @@ struct Placement {
 
 #[derive(Default)]
 pub(crate) struct Batch {
-    models: HashMap<(usize, usize, usize), (u32, u32)>,
+    models: HashMap<(usize, usize, usize), (u32, u32), BuildHasherDefault<ModelHasher>>,
     layers: Vec<Layer>,
     placements: Vec<Placement>,
+    runs: Vec<Run>,
     pub slices: usize,
-    /// The object in view that ended the shared run, if one did: an index into `Scene::objects`.
+    /// The first object that could have been shared but came after the last run there was room for: an index into
+    /// `Scene::objects`.
     pub ended: Option<usize>,
 }
 
@@ -39,11 +69,23 @@ impl Batch {
         self.models.clear();
         self.layers.clear();
         self.placements.clear();
+        self.runs.clear();
         self.slices = 0;
         self.ended = None;
     }
+    /// Whether an object that comes after `before` ordinary slices can still be shared.
+    pub fn has_room(&self, before: usize) -> bool {
+        self.runs.len() < MAX_RUNS || self.runs.last().is_some_and(|r| r.before as usize == before)
+    }
+    pub fn runs(&self) -> usize {
+        self.runs.len()
+    }
+    /// `before`: how many ordinary slices were written before this object. They are drawn first, so that slices at
+    /// equal depth stay in the order their objects are stored.
+    #[allow(clippy::too_many_arguments)]
     pub fn add(
         &mut self,
+        before: usize,
         model: (usize, usize, usize),
         pos: [f32; 2],
         angle: f32,
@@ -51,6 +93,9 @@ impl Batch {
         scratch: &mut Vec<Instance>,
         emit: impl FnOnce(&mut Vec<Instance>),
     ) {
+        if self.runs.last().is_none_or(|r| r.before as usize != before) {
+            self.runs.push(Run { before: before as u32, first: self.placements.len() as u32 });
+        }
         let (mut first, mut count) = *self.models.entry(model).or_insert_with(|| {
             let start = self.layers.len() as u32;
             scratch.clear();
@@ -78,11 +123,17 @@ impl Batch {
             count -= n;
         }
     }
-    // Reconstruct the vertex inputs of vs_stack for comparison with Scene::emit.
+    // Reconstruct the vertex inputs of vs_stack, with the ordinary slices drawn between the runs, for comparison
+    // with Scene::emit.
     #[cfg(test)]
-    pub(crate) fn expand(&self) -> Vec<Instance> {
+    pub(crate) fn expand(&self, ordinary: &[Instance]) -> Vec<Instance> {
         let mut out = Vec::new();
-        for p in &self.placements {
+        let (mut done, mut runs) = (0, self.runs.iter().peekable());
+        for (n, p) in self.placements.iter().enumerate() {
+            if let Some(run) = runs.next_if(|r| r.first as usize == n) {
+                out.extend_from_slice(&ordinary[done..run.before as usize]);
+                done = run.before as usize;
+            }
             assert!(p.count <= BLOCK);
             let [c, s] = p.turn;
             for i in p.first..p.first + p.count {
@@ -99,6 +150,7 @@ impl Batch {
                 });
             }
         }
+        out.extend_from_slice(&ordinary[done..]);
         out
     }
 
@@ -115,6 +167,7 @@ pub(super) struct Gpu {
     data: Option<(wgpu::Buffer, wgpu::BindGroup)>,
     placements: Option<wgpu::Buffer>,
     count: u32,
+    runs: Vec<Run>,
     resident: Vec<u8>,
     pub uploaded: usize,
 }
@@ -176,6 +229,7 @@ impl Gpu {
             data: None,
             placements: None,
             count: 0,
+            runs: Vec::new(),
             resident: Vec::new(),
             uploaded: 0,
         }
@@ -183,6 +237,7 @@ impl Gpu {
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, batch: &Batch) {
         self.uploaded = 0;
         self.count = batch.placements.len() as u32;
+        self.runs.clone_from(&batch.runs);
         if self.count == 0 {
             return;
         }
@@ -234,15 +289,25 @@ impl Gpu {
         self.uploaded += placements.len();
         queue.write_buffer(self.placements.as_ref().unwrap(), 0, placements);
     }
-    pub fn draw(&mut self, pass: &mut wgpu::RenderPass, atlas: &wgpu::BindGroup) {
-        if self.count == 0 {
-            return;
+    /// Draws the runs, and with `ordinary(pass, from, to)` the ordinary slices that go between and after them.
+    /// What was prepared is used up: a frame that prepares nothing draws none.
+    pub fn draw(&mut self, pass: &mut wgpu::RenderPass, atlas: &wgpu::BindGroup, slices: u32, ordinary: impl Fn(&mut wgpu::RenderPass, u32, u32)) {
+        let mut done = 0;
+        for (n, run) in self.runs.iter().enumerate() {
+            // a game may have taken slices out of the list since (`Play::frame`)
+            let before = run.before.min(slices);
+            ordinary(pass, done, before);
+            done = before;
+            let end = self.runs.get(n + 1).map_or(self.count, |next| next.first);
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, atlas, &[]);
+            pass.set_bind_group(1, &self.data.as_ref().unwrap().1, &[]);
+            pass.set_vertex_buffer(0, self.placements.as_ref().unwrap().slice(..));
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.draw_indexed(0..6 * BLOCK, 0, run.first..end);
         }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, atlas, &[]);
-        pass.set_bind_group(1, &self.data.as_ref().unwrap().1, &[]);
-        pass.set_vertex_buffer(0, self.placements.as_ref().unwrap().slice(..));
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
-        pass.draw_indexed(0..6 * BLOCK, 0, 0..std::mem::take(&mut self.count));
+        ordinary(pass, done, slices);
+        self.runs.clear();
+        self.count = 0;
     }
 }

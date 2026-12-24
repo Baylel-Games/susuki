@@ -306,11 +306,12 @@ example. Games decide when to save and how to restore; the field keeps only its 
   every frame. With `scene.share_scenery = true`, still objects without frames, moving parts or a bob (grass, trees) send
   a small placement per block of 16 layers. The GPU keeps the last layer table until its contents change.
   Also set `scene.share_moving = true` to include moving objects and animated bodies. Each model, paint and
-  animation frame gets its own template. Moving parts and bobbing still end the batch. The final upload size
-  in `--bench` includes only the bytes actually written for the shared draw.
-  The picture is the same, pixel for pixel. Store such objects first in `Scene::objects`: sharing ends at the first
-  object in view that cannot be shared, so that slices at equal depth stay in the order they were stored, and
-  `--bench` prints where it ended. Tinted, see-through and tilted objects keep their own path. Shared slices are not in the
+  animation frame gets its own template. The upload size in `--bench` includes only the bytes actually written for the
+  shared draw in the final frame.
+  The picture is the same, pixel for pixel. An object that cannot be shared (one with moving parts or a bob, say) is drawn
+  between two runs of shared ones, so that slices at equal depth stay in the order they were stored. There is room for 256
+  runs in a frame: store repeated objects next to each other in `Scene::objects`. `--bench` prints how many there were.
+  Tinted, see-through and tilted objects keep their own path. Shared slices are not in the
   instance list `Play::frame` can edit. A game with its own `main` gets it through `Scene::emit_with` and
   `Renderer::set_extras`. Compare `cargo run --release --example lab -- --bench --scene grove` with `--scene grove-plain`,
   or switch between them in the test page's Shared scenery tab.
@@ -348,16 +349,16 @@ skips them.
 `--compare` against the skill's own renderer, 15 pictures: no pixel differs by more than 2 levels out of 255; 250 of
 904,000 pixels differ at all (rounding in the halo).
 
-The field, 34,527 objects, with the stand-in player walking and fighting:
+The field, 34,069 objects, with the stand-in player walking and fighting:
 
 | Picture | Objects in view | Slices drawn | Frame | GPU part |
 | --- | --- | --- | --- | --- |
-| 960 x 540 | 6,400 | 118,000 | 2.0 ms | 0.14 ms |
-| 1920 x 1080 | 25,500 | 478,000 | 6.7 ms | 0.45 ms |
+| 960 x 540 | 7,000 | 129,000 | 0.9 ms | 0.2 ms |
+| 1920 x 1080 | 25,200 | 470,000 | 2.4 ms | 0.6 ms |
 
 The field's camera looks down from 30 degrees, which shows twice as much ground as the city's view and draws a
-layer for every px of height (at the city's tilt the same walk takes 1.0 ms). Most of the field's frame is the CPU walking all 34,500 objects to find the ones in view and writing their slices;
-there is no grid to skip the far ones yet. The game step itself takes 0.003 ms.
+layer for every px of height. Its grass is shared scenery (below); without that the larger picture takes 6.8 ms, most of it
+the CPU writing and sending slices. The game step itself takes 0.003 ms.
 
 The `--compare` figures above were for the city's five objects. With the field's ten and their 16 redrawn sizes there are 93 pictures, and
 still no pixel differs by more than 2 levels (swaying objects are compared standing still, since the skill's viewer
@@ -388,9 +389,9 @@ feature, its limits and what changes for existing code.
   particles are not hidden by see-through things, and a see-through object has no outline where it crosses a solid one.
 - A tilted object is lit with one height for each slice, does not sway, and looks slightly different from the same object
   upright at the moment it starts to tilt. Its shadow sits a little further off than an upright object's.
-- Shared scenery ends at the first object in view that moves, has frames or parts, is scaled or raised: one such object
-  stored first switches it off for everything after it. Nothing groups objects by itself yet. It was measured on one
-  desktop GPU.
+- Shared scenery leaves out objects that move, have frames or parts, are scaled or raised, or have their own `sway` (the
+  field's trees and pampas), and stops after 256 runs in a frame. Nothing groups objects by itself yet. It was measured on
+  one desktop GPU.
 - Cutscenes were checked off-screen and on the test page in Chrome, not by a person in a window: skipping, pausing, keys
   held through a locked cutscene, a gamepad and the soundtrack's timing by ear are untried. A soundtrack must be
   uncompressed 44.1 kHz stereo PCM built into the program (about 10 MB a minute), not the Ogg, MP3 or FLAC that music
