@@ -227,6 +227,9 @@ Only voxels inside the selection change, whatever the code does: the page enforc
   `Scene::objects`. Sharing ends at the first object in view that moves, has frames, moving parts or a bob, is scaled, raised
   or flashing, or has its own `sway` or `solid`; it and everything stored after it are drawn the ordinary way, so a player stored
   first switches it off. `--bench` prints where it ended. Shared slices are not in `Frame::instances`.
+- `Scene::share_moving = true`, together with `share_scenery`, also shares objects that move or have frames: use it for crowds
+  of the same animated object. Everything else in the rule above still ends sharing, so a character with moving parts, a bob or a
+  hit flash does. Leave it off if `Play::frame` changes the slices of such objects.
 - Only the 16 lights nearest the camera shine, and only as much as it is dark: their `strength` is
   multiplied by the sky's `dark`, 0 at noon, 0.35 at sunset, 1 at night. For a full light at dusk use `1.0 / dark`.
   Most of a light falls in the inner half of its `radius`.
@@ -251,6 +254,10 @@ Only voxels inside the selection change, whatever the code does: the page enforc
   A sheet in a game's own folder is packed for the browser only under `<assets>/tiles/`.
 - Shadows darken what is painted on the ground and never cover it. `Scene::shadow_edge` (0 to 3 px, 0 by default) dithers a
   shadow's edge with `Scene::dither`'s pattern; thin shadows such as grass break up at 2 or 3. Try `--shadow-edge 2`.
+- `Scene::project_shadows = true` makes objects that never change cast their whole shape on the ground, away from the light,
+  instead of a footprint. Only for `Motion::Still` objects that are upright, opaque, untinted, without frames, moving parts or a
+  bob, and that do not sway: give a tree `sway: Some(0.0)` to include it. Objects drawn by `share_scenery` keep their footprint.
+  The shadows are drawn again whenever the camera or the light moves. Try the lab's `shadows` and `footprints` scenes.
 - `Ui::disc`, `ring`, `arc`, `pie`, `line`, `slant` and `slant_bar`: angles are radians, 0 straight up, clockwise.
 - With `Play::hud_scale` returning `Some(k)`, `Ui::size` is the window size divided by k: give a whole number, such as
   `(window[1] / 360.0).floor().max(1.0)`. `--bench --shot` shows such a HUD; `--video` and a window's `--shot` leave it out.
