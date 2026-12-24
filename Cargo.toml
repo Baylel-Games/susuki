@@ -1,6 +1,6 @@
 [package]
 name = "susuki"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Susuki: an agent-friendly game engine for pixel-art games, running on WebGPU"
 license = "MIT"
