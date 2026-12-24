@@ -36,6 +36,7 @@ lab [options]
                     the UI is drawn at the window's resolution
                     packs: objects of the shared pack beside objects of a second pack
                     combo: a falling pine, a ghost and a tilted car on ground tiles, with soft shadow edges
+                    runners: shared animated models at four speeds
                     grove, grove-plain: a dense field with or without shared scenery layers
                     cutscene: a cutscene over a running scene: the camera, an actor, cues and the handoff. PASS/FAIL
                     tiles: the ground tile demo level
@@ -442,6 +443,12 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
         "packs" => packs(assets),
         "combo" => combo(args, assets),
         "cutscene" => cutscene(assets),
+        "runners" => {
+            let mut setup = stacks::build("speed-swordsman-run", assets)?;
+            setup.scene.share_scenery = true;
+            setup.scene.share_moving = true;
+            Ok(setup)
+        }
         "grove" => grove(assets, true),
         "grove-plain" => grove(assets, false),
         "tiles" => Ok(Setup::new(Level::load(Path::new("levels/tiles.json"))?.scene(assets)?)),

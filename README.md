@@ -299,7 +299,10 @@ example. Games decide when to save and how to restore; the field keeps only its 
   to the rectangle their pixels cover and packed into one atlas.
 - **Repeated scenery can share its layers.** Normally the CPU writes one record for every slice of every object in view,
   every frame. With `scene.share_scenery = true`, still objects without frames, moving parts or a bob (grass, trees) send
-  their layers once for each model and paint, and one small record for each object; the vertex shader does the rest.
+  a small placement per block of 16 layers. The GPU keeps the last layer table until its contents change.
+  Also set `scene.share_moving = true` to include moving objects and animated bodies. Each model, paint and
+  animation frame gets its own template. Moving parts and bobbing still end the batch. The final upload size
+  in `--bench` includes only the bytes actually written for the shared draw.
   The picture is the same, pixel for pixel. Store such objects first in `Scene::objects`: sharing ends at the first
   object in view that cannot be shared, so that slices at equal depth stay in the order they were stored, and
   `--bench` prints where it ended. Tinted, see-through and tilted objects keep their own path. Shared slices are not in the

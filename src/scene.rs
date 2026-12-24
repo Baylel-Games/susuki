@@ -420,6 +420,9 @@ pub struct Scene {
     /// incompatible ordinary object ends the run to preserve drawing order.
     /// Faded, tinted or tilted props still go into the slab buffers. Off by default.
     pub share_scenery: bool,
+    /// With share_scenery, also batch moving and animated single-body models.
+    /// Leave off when Play::frame needs their individual slices.
+    pub share_moving: bool,
     pub world: [f32; 2],
     pub streets: Option<Streets>,
     /// The field scene's ground; `None` everywhere else.
@@ -574,6 +577,7 @@ impl Scene {
         Scene {
             objects,
             share_scenery: false,
+            share_moving: false,
             world,
             streets,
             meadow: None,
@@ -916,10 +920,11 @@ impl Scene {
             if let Some(extra) = extras.as_deref_mut().filter(|_| sharing && !slab && actor.is_none()) {
                 // Place these in one ordered draw before the regular instances.
                 // Stop at the first incompatible solid to preserve depth ties.
-                if matches!(o.motion, Motion::Still) && o.scale == 1.0 && o.alt == 0.0 && o.flash == 0.0
+                if (self.share_moving || matches!(o.motion, Motion::Still)) && o.scale == 1.0 && o.alt == 0.0 && o.flash == 0.0
                     && o.sway.is_none() && o.solid.is_none() && def.parts.is_empty() && def.bob.is_none()
-                    && def.paints[o.paint].frames.len() == 1 {
-                    extra.batch.add((o.def, o.paint), o.pos, o.turn + cam.angle, t, &mut extra.scratch,
+                    && (self.share_moving || def.paints[o.paint].frames.len() == 1) {
+                    let frame = frame_index(def.paints[o.paint].frames.len(), t, def.fps);
+                    extra.batch.add((o.def, o.paint, frame), o.pos, o.turn + cam.angle, t, &mut extra.scratch,
                         |v| emit_object(def, o, t, cam.angle, opts, true, v));
                     continue;
                 }
@@ -956,8 +961,12 @@ const SHADOW_SLOPE: f32 = 0.3;
 const SHADOW_SWAY: f32 = 0.25;
 
 fn frame(sheets: &[Sheet], t: f32, fps: f32) -> &Sheet {
+    &sheets[frame_index(sheets.len(), t, fps)]
+}
+
+fn frame_index(count: usize, t: f32, fps: f32) -> usize {
     // a clock that runs backwards (`Object::speed` below 0) goes through the frames backwards, round and round
-    &sheets[((t * fps + 1e-4).floor() as i64).rem_euclid(sheets.len() as i64) as usize]
+    ((t * fps + 1e-4).floor() as i64).rem_euclid(count as i64) as usize
 }
 
 fn round(v: f32) -> f32 {
@@ -1525,6 +1534,30 @@ mod tests {
     }
 
     #[test]
+    fn moving_models_share_only_matching_animation_frames() {
+        let a = assets();
+        let def = a.def("swordsman-run").unwrap();
+        assert!(a.defs[def].paints[0].frames.len() > 1);
+        let (cam, opts) = camera();
+        let objects = [0., 0.1, 0.].map(|phase| Object {
+            def, phase, motion: Motion::Free, pos: [100.; 2], ..Object::default()
+        });
+        let mut scene = Scene::new(objects.into(), [200.; 2], None, Effects::default());
+        scene.share_scenery = true;
+        scene.share_moving = true;
+        let (mut plain, mut tail, mut extras) = (Vec::new(), Vec::new(), Extras::default());
+        for time in [-0.5, 0.5, 1.5] {
+            scene.time = time;
+            scene.objects[0].pos[0] += 2.;
+            scene.emit(&a, &cam, &opts, &mut plain);
+            scene.emit_with(&a, &cam, &opts, &mut tail, &mut extras);
+            assert!(tail.is_empty() && !plain.is_empty());
+            assert_eq!(bytemuck::cast_slice::<Instance, u8>(&plain),
+                bytemuck::cast_slice::<Instance, u8>(&extras.batch.expand()));
+        }
+    }
+
+    #[test]
     fn shared_scenery_preserves_order_and_all_slice_inputs_across_frames() {
         let assets = assets();
         let (mut cam, mut opts) = camera();
@@ -1620,6 +1653,14 @@ mod tests {
             };
             let plain = draw(false);
             let shared = draw(true);
+            let cold = renderer.shared_upload_bytes();
+            scene.objects[0].phase += 0.25;
+            scene.emit_with(&assets, &cam, &opts, &mut instances, &mut extras);
+            renderer.set_extras(&extras);
+            let warm = renderer.shared_upload_bytes();
+            assert!(warm > 0 && warm < cold);
+            renderer.draw(&globals, &instances, &[], &[], None);
+            assert!(renderer.read_picture() == shared);
             assert!(plain == shared, "shared scenery changed pixels at angle {angle}");
             assert!(empty != plain);
             renderer.draw(&globals, &[], &[], &[], None);

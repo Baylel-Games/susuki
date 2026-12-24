@@ -1,6 +1,5 @@
-//! Instance repeated upright scenery without sending a separate copy of every
-//! layer. A template lasts one frame so changing tilt, assets or draw order
-//! never leaves stale layers. Wind, lighting and pushers use the normal shaders.
+//! Rebuild the visible model table in draw order. Compare the packed layers
+//! with the resident GPU table so changes to assets, tilt or order are safe.
 use super::{Instance, Pod, Zeroable};
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
@@ -27,7 +26,7 @@ struct Placement {
 
 #[derive(Default)]
 pub(crate) struct Batch {
-    models: HashMap<(usize, usize), (u32, u32)>,
+    models: HashMap<(usize, usize, usize), (u32, u32)>,
     layers: Vec<Layer>,
     placements: Vec<Placement>,
     pub slices: usize,
@@ -45,7 +44,7 @@ impl Batch {
     }
     pub fn add(
         &mut self,
-        model: (usize, usize),
+        model: (usize, usize, usize),
         pos: [f32; 2],
         angle: f32,
         time: f32,
@@ -57,7 +56,8 @@ impl Batch {
             scratch.clear();
             emit(scratch);
             self.layers.extend(scratch.iter().map(|s| Layer {
-                ltd: s.ltd,
+                // Time comes from Placement, even for animated sheets.
+                ltd: [s.ltd[0], 0.0, s.ltd[2], s.ltd[3]],
                 rect: s.rect.map(u32::from),
                 misc: s.misc.map(i32::from),
             }));
@@ -115,6 +115,8 @@ pub(super) struct Gpu {
     data: Option<(wgpu::Buffer, wgpu::BindGroup)>,
     placements: Option<wgpu::Buffer>,
     count: u32,
+    resident: Vec<u8>,
+    pub uploaded: usize,
 }
 impl Gpu {
     pub fn new(device: &wgpu::Device, slices: &wgpu::BindGroupLayout) -> Self {
@@ -174,9 +176,12 @@ impl Gpu {
             data: None,
             placements: None,
             count: 0,
+            resident: Vec::new(),
+            uploaded: 0,
         }
     }
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, batch: &Batch) {
+        self.uploaded = 0;
         self.count = batch.placements.len() as u32;
         if self.count == 0 {
             return;
@@ -218,7 +223,15 @@ impl Gpu {
                 wgpu::BufferUsages::VERTEX,
             ));
         }
-        queue.write_buffer(&self.data.as_ref().unwrap().0, 0, layers);
+        // The only writer of this buffer is prepare. A larger allocation
+        // necessarily misses, since the resident bytes fit the old buffer.
+        if self.resident != layers {
+            queue.write_buffer(&self.data.as_ref().unwrap().0, 0, layers);
+            self.resident.clear();
+            self.resident.extend_from_slice(layers);
+            self.uploaded += layers.len();
+        }
+        self.uploaded += placements.len();
         queue.write_buffer(self.placements.as_ref().unwrap(), 0, placements);
     }
     pub fn draw(&mut self, pass: &mut wgpu::RenderPass, atlas: &wgpu::BindGroup) {

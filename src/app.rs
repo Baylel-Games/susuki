@@ -815,9 +815,9 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     let pick = |q: f32| sorted[((sorted.len() - 1) as f32 * q) as usize];
     println!("scene: {} objects, {} slices stored, atlas {} x {}", scene.objects.len(), assets.slice_count, assets::ATLAS_W, assets.atlas_h);
     println!("picture: {w} x {h} px, slices {} first, lighting {}", if args.top_first { "top" } else { "bottom" }, if args.lit { "on" } else { "off" });
-    let (shared, bytes) = extras.shared();
+    let (shared, _) = extras.shared();
     if shared > 0 {
-        println!("scenery in final frame: {shared} shared slices, {bytes} bytes uploaded");
+        println!("scenery in final frame: {shared} shared slices, {} bytes uploaded", renderer.shared_upload_bytes());
         if let Some(n) = extras.shared_ended() {
             let after = scene.objects.len() - n;
             println!("sharing ended at object {n} ({}): it and the {} stored after it are drawn the ordinary way", assets.defs[scene.objects[n].def].id, after - 1);
