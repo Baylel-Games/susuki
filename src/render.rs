@@ -125,7 +125,7 @@ impl Extras {
     pub fn is_empty(&self) -> bool {
         self.casters.is_empty() && self.batch.slices == 0 && self.slabs.is_empty() && self.see_through.is_empty() && self.sprites.is_empty()
     }
-    /// Logical layer count and upload size of the shared scenery.
+    /// Logical layer count and full batch size before GPU cache reuse.
     pub fn shared(&self) -> (usize, usize) {
         (self.batch.slices, self.batch.bytes())
     }
@@ -982,6 +982,11 @@ impl Renderer {
         }
         self.queue.write_buffer(&self.st_sprites.0, 0, bytemuck::cast_slice(&extras.sprites));
         self.extras = [extras.slabs.len(), extras.see_through.len(), extras.sprites.len()];
+    }
+
+    /// Bytes written for shared models and placements by the last set_extras.
+    pub fn shared_upload_bytes(&self) -> usize {
+        self.stacks.as_ref().map_or(0, |gpu| gpu.uploaded)
     }
 
     fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
