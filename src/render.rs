@@ -228,6 +228,15 @@ pub struct Views<'a> {
     pub picture: &'a wgpu::TextureView,
 }
 
+/// The format a window should have, of those its surface offers. The finished picture holds plain sRGB bytes, so the
+/// window must show them as they are: a format ending in `Srgb` would apply a second gamma curve, and `Rgba16Float`,
+/// which Wayland can offer first, takes them for linear light. Both make the picture pale.
+pub fn window_format(offered: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
+    use wgpu::TextureFormat::{Bgra8Unorm, Rgba16Float, Rgba8Unorm};
+    let plain = |f: &wgpu::TextureFormat| f.remove_srgb_suffix() == *f && *f != Rgba16Float;
+    offered.iter().copied().find(|f| matches!(f, Bgra8Unorm | Rgba8Unorm)).or_else(|| offered.iter().copied().find(plain))
+}
+
 /// The passes `Renderer::pass_times` reports, in order.
 pub const PASSES: usize = 5;
 
@@ -1376,6 +1385,16 @@ pub fn write_png(path: &std::path::Path, rgba: &[u8], w: u32, h: u32) -> Result<
 #[cfg(test)]
 mod tests {
     use wgpu::naga;
+
+    #[test]
+    fn a_window_gets_a_format_that_shows_plain_bytes() {
+        use wgpu::TextureFormat::*;
+        // what Hyprland on Wayland offers, in its order
+        assert_eq!(super::window_format(&[Rgba16Float, Rgb10a2Unorm, Bgra8UnormSrgb, Bgra8Unorm, Rgba8UnormSrgb, Rgba8Unorm]), Some(Bgra8Unorm));
+        assert_eq!(super::window_format(&[Bgra8UnormSrgb, Bgra8Unorm]), Some(Bgra8Unorm));
+        assert_eq!(super::window_format(&[Rgba16Float, Rgb10a2Unorm]), Some(Rgb10a2Unorm));
+        assert_eq!(super::window_format(&[Rgba16Float, Bgra8UnormSrgb]), None);
+    }
 
     /// Parses and validates a shader without a GPU; the error says where it is wrong.
     fn check(name: &str, source: &str) -> naga::Module {

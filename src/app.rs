@@ -1115,9 +1115,7 @@ impl App<'_> {
         let Gpu { window, surface, adapter, device, queue } = gpu;
         let size = window.inner_size();
         let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).ok_or("the adapter cannot draw to this window")?;
-        // slice colours are stored as plain bytes, so the window must not apply a second gamma curve
-        let formats = surface.get_capabilities(&adapter).formats;
-        config.format = formats.iter().copied().find(|f| f.remove_srgb_suffix() == *f).unwrap_or(config.format);
+        config.format = crate::render::window_format(&surface.get_capabilities(&adapter).formats).unwrap_or(config.format);
         config.present_mode = if self.args.vsync || cfg!(target_arch = "wasm32") { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         surface.configure(&device, &config);
         let info = adapter.get_info();
