@@ -96,12 +96,7 @@ impl Display {
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .unwrap();
-        config.format = surface
-            .get_capabilities(&adapter)
-            .formats
-            .into_iter()
-            .find(|f| f.remove_srgb_suffix() == *f)
-            .unwrap_or(config.format);
+        config.format = render::window_format(&surface.get_capabilities(&adapter).formats).unwrap_or(config.format);
         config.present_mode = wgpu::PresentMode::AutoVsync;
         let r = renderer(a, &adapter, device, queue, Some(config.format));
         let mut display = Self {
