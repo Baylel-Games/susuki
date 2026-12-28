@@ -191,7 +191,11 @@ struct Targets {
 // The slice pixel under this screen pixel; the pixel is left out where the slice has none.
 fn slice_texel(in: Varying) -> vec4<f32> {
   let e = in.pos.xy - in.centre.xy;
-  let ey = e.y / g.view.z;
+  var ey = e.y / g.view.z;
+  // A pixel centre can fall exactly on the line between two rows of texels. A GPU may divide a hair low (WGSL allows
+  // 2.5 ULP, and AMD's do), and the floor below would then take the row before: where the answer is whole, use it.
+  let whole = round(ey);
+  if (whole * g.view.z == e.y) { ey = whole; }
   let s = vec2<f32>(e.x * in.centre.z + ey * in.centre.w, -e.x * in.centre.w + ey * in.centre.z);
   let local = vec2<i32>(floor(s)) - in.misc.xy;
   if (local.x < 0 || local.y < 0 || local.x >= i32(in.rect.z) || local.y >= i32(in.rect.w)) { discard; }
