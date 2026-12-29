@@ -1,0 +1,46 @@
+name: Check Foley generators
+on:
+  push:
+    branches: [feat/foley]
+    paths: ['tools/foley/sources.py', '.github/workflows/foley-smoke.yml']
+permissions:
+  contents: read
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [tiny, speech]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: matrix.source == 'tiny'
+        run: pip install -q -r tools/foley/requirements-tiny.txt
+      - if: matrix.source == 'speech'
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q 'pocket-tts>=4.0.1,<5'
+      - name: Render a real take on CPU
+        env:
+          SOURCE: ${{ matrix.source }}
+          HF_HUB_DISABLE_XET: "1"
+        working-directory: tools/foley
+        run: |
+          python - <<'PY'
+          import os, numpy as np
+          import sources
+          if os.environ['SOURCE'] == 'tiny':
+              model = sources.TinyAudio()
+              rate, x = model.render("A single footstep on crunchy dry leaves.", 85)
+          else:
+              model = sources.Pocket("alba")
+              rate, x = model.render("The bridge is out. Take the forest road.", 85)
+          print(model.info, rate, x.shape, np.max(np.abs(x)), np.std(x))
+          assert len(x) > rate // 2 and np.isfinite(x).all() and np.std(x) > .0001
+          PY
