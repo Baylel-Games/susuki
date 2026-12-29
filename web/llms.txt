@@ -8,7 +8,7 @@ The standard Rust tests run without a GPU. Off-screen gameplay and screenshots n
 
 - [Susuki](https://susuki.baylel.games/) offers browser demos and starter prompts for Codex and Claude Code.
 - [Getting started](https://susuki.baylel.games/docs/) covers prerequisites, a small checkout, starter selection and browser builds.
-- [Susuki game development skill](https://susuki.baylel.games/.well-known/agent-skills/susuki-game-dev/SKILL.md) guides Codex and Claude Code through creating and testing a game.
+- [Agent instructions](https://github.com/Baylel-Games/susuki/blob/main/AGENTS.md) in the repository cover starter selection, assets and tests. A coding agent can follow them directly.
 - [Start a game and test both endings](https://github.com/Baylel-Games/susuki/blob/main/docs/first-game.md) changes Lamplighter's timer and checks the win and loss screens.
 - [CLI reference](https://susuki.baylel.games/docs/cli/) lists test commands, script behaviour, render flags and output paths.
 - [Testing a pixel-art game](https://susuki.baylel.games/guides/test-a-pixel-art-game/) reproduces a combat check and the same frame at noon and midnight.
@@ -16,7 +16,6 @@ The standard Rust tests run without a GPU. Off-screen gameplay and screenshots n
 ## Repository
 
 - [Source and README](https://github.com/Baylel-Games/susuki) includes engine architecture, measurements and current limitations.
-- [AGENTS.md](https://github.com/Baylel-Games/susuki/blob/main/AGENTS.md) explains how to start a new game, edit assets and verify changes.
 - [Field](https://github.com/Baylel-Games/susuki/tree/main/examples/field) is the combat starter with a playable level and scripted fight.
 - [Lamplighter](https://github.com/Baylel-Games/susuki/tree/main/examples/lamplighter) is a small non-combat game with win and loss scripts.
 - [Latest stable release](https://github.com/Baylel-Games/susuki/releases/latest) lists the published version and its changes.
@@ -24,6 +23,7 @@ The standard Rust tests run without a GPU. Off-screen gameplay and screenshots n
 
 ## Optional
 
+- [Susuki game development skill](https://susuki.baylel.games/.well-known/agent-skills/susuki-game-dev/SKILL.md) gives Codex or Claude Code the same workflow outside a Susuki checkout.
 - [Feature lab](https://susuki.baylel.games/lab.html) runs individual scenes in a WebGPU browser.
 - [Saved games](https://github.com/Baylel-Games/susuki/blob/main/docs/saves.md) covers save slots and recovery.
 - [Cutscenes](https://github.com/Baylel-Games/susuki/blob/main/docs/cinematics.md) covers actors, camera tracks and cues.

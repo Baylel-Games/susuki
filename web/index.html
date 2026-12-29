@@ -56,7 +56,7 @@
     <div>
       <p class="eyebrow">Open source · Rust + WebGPU</p>
       <h1 id="headline">A pixel-art engine for <span>coding agents</span></h1>
-      <p class="lead">Susuki builds 2.5D worlds from stacked sprites for desktop and the web. Codex and Claude Code can edit a level, play a scripted fight and capture the result from the terminal.</p>
+      <p class="lead">Build 2.5D games in Rust with stacked sprites and a camera that turns and tilts. Run them on desktop or in a WebGPU browser. Codex and Claude Code can edit levels, test gameplay and capture screenshots from the terminal.</p>
       <div class="actions">
         <a class="button" href="/docs/">Get started <span aria-hidden="true">→</span></a>
         <a href="#agent">Get an agent prompt</a>
@@ -96,9 +96,9 @@
     <div>
       <p class="eyebrow">From the terminal</p>
       <h2 id="agent-title">Start a game with your agent</h2>
-      <p>Copy a prompt into Claude Code or Codex. It starts with a small checkout, checks your setup and helps you pick a starter game.</p>
+      <p>Copy a prompt into Claude Code or Codex to get started. Your agent can follow <a href="/docs/">the setup guide</a> and the instructions in the repository. The skill is optional.</p>
       <p>The standard tests run on a CPU. Screenshots and off-screen gameplay need a compatible GPU.</p>
-      <p><a href="/docs/#skill">Install the game development skill →</a></p>
+      <p><a href="/docs/#skill">Get the optional Susuki skill →</a></p>
       <p><a href="/docs/cli/">Browse the CLI commands →</a></p>
     </div>
     <div class="box">
@@ -124,7 +124,8 @@ git checkout main
 
 cargo run --release --locked --example field -- --bench --scene fight-test
 
-5. Ask what I want to make. Pick a starter, copy it into its own example and build a small playable version. Use --bench and --shot to verify it. Show me a screenshot or tell me what you could not run. Ask before opening a game window.</pre>
+5. Ask what I want to make. For combat, copy examples/field. For a game without combat, copy examples/lamplighter. Build a small playable version in a new example folder and run its own tests.
+6. With a GPU, run the new example with --bench --shot out/mygame.png. Check the result and show me the picture. Tell me which checks you couldn't run. Ask before opening a game window.</pre>
       <pre role="tabpanel" tabindex="0" id="codex" aria-labelledby="tab-codex" hidden>Help me build a pixel-art game with Susuki, the Rust and WebGPU game engine.
 
 1. If this is a fresh project, clone the engine without the large rally example.
@@ -140,7 +141,8 @@ git checkout main
 
 cargo run --release --locked --example field -- --bench --scene fight-test
 
-5. Ask what I want to make. Pick a starter, copy it into its own example and build a small playable version. Use --bench and --shot to verify it. Show me a screenshot or tell me what you could not run. Ask before opening a game window.</pre>
+5. Ask what I want to make. For combat, copy examples/field. For a game without combat, copy examples/lamplighter. Build a small playable version in a new example folder and run its own tests.
+6. With a GPU, run the new example with --bench --shot out/mygame.png. Check the result and show me the picture. Tell me which checks you couldn't run. Ask before opening a game window.</pre>
     </div>
   </section>
   <p class="note">Keyboard, mouse or gamepad. A prototype by Baylel Games. <a href="https://github.com/Baylel-Games/susuki" style="color:#7cce76">Source on GitHub</a>, <a href="https://github.com/Baylel-Games/susuki/releases/tag/v0.2.1" style="color:#7cce76">release 0.2.1</a>. <a href="lab.html" style="color:#7cce76">Engine test page</a>: every feature as a small live scene.</p>

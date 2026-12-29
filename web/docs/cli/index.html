@@ -81,13 +81,16 @@ cargo run --release --locked --example lamplighter -- --bench --scene late</code
 </section>
 <section id="screenshots">
   <h2>Capture a specific frame</h2>
-  <p>The normal Field script follows a path through a meadow. A scripted frame lasts 1/60 of a second. Frame numbers start at 1.</p>
-  <pre><code>cargo run --release --locked --example field -- --bench --size 640x360 --frames 342 --shot out/field.png</code></pre>
+  <p>Field’s normal script follows a path through a meadow and logs hits and stops. Use <code>--scene fight-test</code> for pass/fail combat checks. Scripted frames start at 1 and last 1/60 of a second.</p>
+  <p>This command saves frame 342 and lets the player finish the route.</p>
+  <pre><code>cargo run --release --locked --example field -- --bench --size 640x360 --shot-frame 342 --shot out/field.png</code></pre>
   <dl>
-    <dt><code>--frames N</code> and <code>--shot FILE</code></dt>
-    <dd>Stop after N frames and save the last frame as a PNG. A short run can miss checks later in the script.</dd>
     <dt><code>--shot-frame N</code> and <code>--shot FILE</code></dt>
-    <dd>Save frame N and continue the script. Use this pair when you need both a picture and a complete report.</dd>
+    <dd>Save frame N and continue the script. If the script ends before frame N, it writes no image. Check that the run produced a fresh PNG.</dd>
+    <dt><code>--shot FILE</code></dt>
+    <dd>Save the last frame. This captures the ending screen in Lamplighter.</dd>
+    <dt><code>--frames N</code> and <code>--shot FILE</code></dt>
+    <dd>Run for N frames and save the last frame. Setting <code>--frames</code> marks the run as cut short, even with a large value. Lamplighter skips its ending checks in this mode.</dd>
     <dt><code>--size WxH</code> and <code>--shot-scale N</code></dt>
     <dd>Set the internal picture size, then scale each pixel to a square of N by N pixels in the saved PNG.</dd>
   </dl>
@@ -101,7 +104,7 @@ cargo run --release --locked --example lamplighter -- --bench --scene late</code
     <dt><code>--rain X</code> and <code>--fog X</code></dt>
     <dd>Adjust each effect from 0 to 1.</dd>
     <dt><code>--no-shake</code></dt>
-    <dd>Keep the camera steady when a hit lands.</dd>
+    <dd>Keep the camera steady when a hit lands during a <code>--bench</code> run.</dd>
     <dt><code>--scene NAME</code></dt>
     <dd>Select a game-specific scene. For example, use the tiles scene to inspect ground art and shadows.</dd>
   </dl>

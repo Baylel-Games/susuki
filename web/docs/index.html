@@ -53,7 +53,7 @@
 <nav class="contents" aria-label="Getting started">
   <b>On this page</b>
   <a href="#setup">Set up Susuki</a>
-  <a href="#skill">Install the skill</a>
+  <a href="#skill">Use a coding agent</a>
   <a href="#verify">Run the checks</a>
   <a href="#starters">Pick a starter</a>
   <a href="#web">Build for the web</a>
@@ -75,15 +75,16 @@ cd susuki
 git sparse-checkout set --no-cone '*' '!examples/viraj/**'
 git checkout main</code></pre>
   <p>Run the remaining commands from the repository root. For a full checkout from the start, use <code>git clone https://github.com/Baylel-Games/susuki</code> and <code>cd susuki</code>.</p>
-  <p>Using Codex or Claude Code? Have it read <a href="https://github.com/Baylel-Games/susuki/blob/main/AGENTS.md">AGENTS.md</a> before changing files. The <a href="https://github.com/Baylel-Games/susuki/releases/latest">latest stable release</a> has its own source snapshot if you need a pinned version.</p>
+  <p>These commands follow <code>main</code>. The <a href="https://github.com/Baylel-Games/susuki/releases/latest">latest stable release</a> has its own source snapshot if you need a pinned version.</p>
 </section>
 <section id="skill">
-  <h2>Install the Susuki skill</h2>
-  <p>The optional <a href="/.well-known/agent-skills/susuki-game-dev/SKILL.md">susuki-game-dev skill</a> helps an agent pick a starter, run the game and check a screenshot. If you already have the repository, you can start with <a href="https://github.com/Baylel-Games/susuki/blob/main/AGENTS.md">AGENTS.md</a>.</p>
-  <p>With Node.js and npm installed, run the command for your agent from your project directory. This downloads the instructions separately from the engine and game assets.</p>
+  <h2>Use Codex or Claude Code</h2>
+  <p>Open the Susuki folder in your coding agent and ask it to read <a href="https://github.com/Baylel-Games/susuki/blob/main/AGENTS.md">AGENTS.md</a>. It contains the starter choices, build commands and test instructions. You can also <a href="/#agent">copy a ready-to-use prompt</a>.</p>
+  <p>Try asking your agent to copy Lamplighter, give the player 75 seconds to light eight lanterns and test pause and restart. With a GPU, it can also check both endings and show the loss screen. The <a href="https://github.com/Baylel-Games/susuki/blob/main/docs/first-game.md">Dusk Run walkthrough</a> shows the edits and expected results.</p>
+  <h3>Optional skill for other projects</h3>
+  <p>To reuse these instructions outside a Susuki checkout, review the <a href="/.well-known/agent-skills/susuki-game-dev/SKILL.md">susuki-game-dev skill</a>. With Node.js and npm installed, run the command for your agent in your project folder. This installs only the instructions. To build a game, you still need Rust and the Susuki source.</p>
   <pre><code>npx skills add https://susuki.baylel.games --skill susuki-game-dev -a codex</code></pre>
   <pre><code>npx skills add https://susuki.baylel.games --skill susuki-game-dev -a claude-code</code></pre>
-  <p>Try asking your agent to give the player 75 seconds to light eight lanterns, test both endings and show the loss screen. The <a href="https://github.com/Baylel-Games/susuki/blob/main/docs/first-game.md">Dusk Run walkthrough</a> shows the edits and expected results.</p>
 </section>
 <section id="verify">
   <h2>Run the checks</h2>
@@ -95,12 +96,12 @@ git checkout main</code></pre>
 </section>
 <section id="starters">
   <h2>Pick a starter game</h2>
-  <p>Copy a starter directory to <code>examples/mygame</code>. Cargo finds its <code>main.rs</code> automatically. Change the window title and scene in that file and put your game rules in the copy.</p>
+  <p>Copy the entire Field or Lamplighter folder to a new <code>examples/mygame</code> directory. Cargo finds its <code>main.rs</code> automatically. Set the window title and starting scene there. Keep your changes in the copy.</p>
   <dl>
     <dt><a href="https://github.com/Baylel-Games/susuki/tree/main/examples/field">Field</a> · Combat and exploration</dt>
-    <dd>Use its player controller, level file and combat tests. Give <code>SaveStore::new</code> in <code>settings.rs</code> a unique name so the new game has its own saved options.</dd>
+    <dd>Give <code>SaveStore::new</code> in <code>settings.rs</code> a unique name for the new game's settings. Before editing the map, copy <code>levels/field.json</code> to <code>levels/mygame.json</code> and point <code>LEVEL</code> in your copy of <code>main.rs</code> to the new file.</dd>
     <dt><a href="https://github.com/Baylel-Games/susuki/tree/main/examples/lamplighter">Lamplighter</a> · A small game without combat</dt>
-    <dd>Light eight lanterns before night falls. Change the second entry in <code>PACKS</code> to the asset directory of your copy. Its win and loss scripts show how to test both endings.</dd>
+    <dd>Light eight lanterns before night falls. In your copy of <code>main.rs</code>, set the second entry in <code>PACKS</code> to <code>examples/mygame/assets</code>. The default script tests a win. The <code>late</code> scene tests a loss.</dd>
     <dt><a href="https://github.com/Baylel-Games/susuki/tree/main/examples/rainstrike">Rainstrike</a> · A brawler with a custom renderer</dt>
     <dd>Study its camera, harbor districts and ground shader. The game has its own loop and command-line options.</dd>
     <dt><a href="https://github.com/Baylel-Games/susuki/tree/main/examples/viraj">Aegean Rally</a> · Driving physics</dt>
@@ -123,7 +124,8 @@ node tools/serve-web.js</code></pre>
   <pre><code>node tools/build-web.js
 node tools/build-lab.js
 node tools/serve-web.js</code></pre>
-  <p>Open <code>http://localhost:8080/</code>. To include your own game, wire up its browser entry point and add it to <a href="https://github.com/Baylel-Games/susuki/blob/main/tools/build-web.js">the web build</a>. Copying a starter creates a native example automatically.</p>
+  <p>Open <code>http://localhost:8080/</code> to try the bundled demos. For your own game, add a WebAssembly entry point and an asset pack, then include it in <a href="https://github.com/Baylel-Games/susuki/blob/main/tools/build-web.js">the web build</a>.</p>
+  <p>To use the shared launcher, register <code>mygame</code> in the <code>games</code> object in <a href="https://github.com/Baylel-Games/susuki/blob/main/web/play.html">web/play.html</a>. Visit <code>http://localhost:8080/play.html?game=mygame</code> and check the title and scene. An unrecognized name launches Field.</p>
 </section>
 <section id="resources">
   <h2>Reference material</h2>

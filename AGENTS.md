@@ -285,8 +285,8 @@ paths on Pages return a 404.
 
 Edit the agent skill in `skills/susuki-game-dev/`. The docs build stages its public files and index
 under `web/.well-known/agent-skills/`. Keep its name and description on single lines in the frontmatter.
-`context7.json` selects the documentation directories for Context7. Keep examples runnable from the
-repository root and test the commands on a small checkout when changing them.
+Keep examples runnable from the repository root and test the commands on a small checkout when
+changing them.
 
 A sparse checkout can build the lab. Restore the rally with `git sparse-checkout disable`
 before the full site build. Build both the games and the lab before publishing `web/`.
