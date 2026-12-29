@@ -1,0 +1,141 @@
+# Susuki Foley
+
+Build short effects at development time. The game reads a single audio bank and its JSON index.
+It uses the existing Rust mixer. The neural models, Python and FFmpeg stay on the development machine.
+
+## Play the Field demo
+
+Use Python 3.12 in a virtual environment. From the repository root, install the two processing
+packages. Put FFmpeg with libvorbis on PATH for Ogg and FLAC export. WAV works without it.
+
+```sh
+python -m pip install -r tools/foley/requirements.txt
+python tools/foley demo -o out/field.ogg
+```
+
+This combines Rainstrike's effects with generated layers to replace 12 Field cues, including the
+whirl, guard and gale. The demo needs no model download. On Windows PowerShell run
+
+```powershell
+$env:SUSUKI_FOLEY = 'out/field.ogg'
+cargo run --release --example field -- --scene fight-test
+Remove-Item Env:SUSUKI_FOLEY
+```
+
+On macOS or Linux run
+
+```sh
+SUSUKI_FOLEY=out/field.ogg cargo run --release --example field -- --scene fight-test
+```
+
+Move with WASD, attack with J, parry with F, whirl with Q and cast a gale with E.
+Add `--bench --wav out/fight.wav` for a scripted run and mix capture. The default game is unchanged
+when the variable is unset. The environment variable is for the desktop example.
+
+## Make game assets
+
+Generate three takes with different seeds. Inspect the dry WAVs, audition them, then use an ordered
+effect chain on the preferred take. Commands report one JSON object per output. Existing files are
+protected unless you pass `--force`. Keep editing the WAV master to avoid repeated lossy encoding.
+
+```sh
+python -m pip install -r tools/foley/requirements-tiny.txt
+python tools/foley generate "A single sword striking a steel shield." --takes 3 --seed 23 -o out/steel.wav
+python tools/foley inspect out/steel-01.wav out/steel-02.wav out/steel-03.wav
+python tools/foley process out/steel-02.wav --fx isolate=1,-24,120,15 highpass=85 eq=2350,2,1.3 reverb=390,0.12 fade=1,30 peak=-3 -o out/parry.wav
+python tools/foley pack out/parry.wav -o out/duel.ogg
+```
+
+Set `SUSUKI_FOLEY` to `out/duel.ogg` for a one-cue override. Field uses the WAV stems as event
+names. Use `swing`, `swing_foe`, `hit`, `kill`, `hurt`, `clang`, `dash`, `whirl`, `gale`, `guard`,
+`parry`, `refused`, `tick`, `take` or `step`. Your own game can choose other names.
+
+[Small CPU model](https://huggingface.co/junxiliu/TinyAudio) ·
+[Upstream code](https://github.com/junxi25liu/TinyAudio) ·
+[Examples](https://tinyaudio-project.github.io/)
+
+`generate` fetches the pinned MIT-licensed TinyAudio-MF ONNX export on first use (about 356 MB).
+Prompts run on the local CPU. Use `HF_HUB_OFFLINE=1` after the weights are cached or pass
+`--model-dir PATH` pointing at a local `cpu/standard` directory. The model emits roughly ten seconds,
+sometimes with a long lead-in, multiple events or background noise. Listen before choosing the take.
+`isolate` selects a burst above a relative threshold, counting from 1. If the background is loud or
+the ring dies away too early, use an explicit `cut=START,END` in ms. A supplied `--fx` chain replaces
+the default `peak=-1` on generation. Peak normalization alone leaves the full duration intact.
+
+## Render the ambush
+
+A car accelerates, brakes on leaves and receives a radio warning before a laser strikes a blade.
+The [mix recipe](ambush.json) combines oscillator sweeps, noise, two generated WAVs and two of
+Rainstrike's effects. Install the TinyAudio dependencies above and the optional speech package
+(use CPU PyTorch if desired), then run
+
+```sh
+python -m pip install "pocket-tts>=4.0.1,<5"
+python tools/foley generate "A single footstep on crunchy dry leaves." --seed 85 -o out/ambush/leaves.wav
+python tools/foley speak "The bridge is out. Take the forest road." --seed 85 -o out/ambush/voice.wav
+python tools/foley mix tools/foley/ambush.json -o out/Ambush.ogg
+```
+
+`speak` uses Kyutai's English 7M model. First use downloads its weights and voice data. The example
+uses the built-in Alba voice performed by Alba MacKenna. [Pocket TTS](https://huggingface.co/kyutai/pocket-tts)
+and [Alba](https://huggingface.co/kyutai/tts-voices#alba-mackenna) are under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The example filters, compresses and echoes
+the synthetic speech. Credit the model and speaker and check the terms for any other `--voice`.
+
+## Edit and measure
+
+```sh
+python tools/foley effects
+python tools/foley process examples/rainstrike/audio/swish.wav --fx grains=950,45,65,4,11 lowpass=5000 loop=45 peak=-4 -o out/wind.flac
+python -m unittest discover -s tools/foley -v
+```
+
+For the in-game timing test, build `cargo build --release --example field` and set
+`SUSUKI_FIELD_EXE` to the built executable before running the tests. This check needs a GPU and
+FFmpeg. It records the scripted fight twice, changing only the parry, then checks that the first
+audible difference falls on the frame the game reports.
+
+- `effects` lists the argument order and defaults. Use milliseconds, Hz and dB. Effects run left
+  to right in floating point. Tape pitch changes duration. The delay and reverb keep their tails.
+  Loop crossfades shorten the clip. Finish with `peak` for headroom or `limit` to hard-clip peaks.
+- `mix` reads a JSON object with `layers` and optional master `fx`. Each layer has a WAV `file`
+  relative to the recipe, or a `synth` object with `kind` (sine, noise or engine), `ms`, optional
+  `start_hz`, `end_hz` and `seed`. Per-layer `fx` runs before placement. `at` is the offset in ms,
+  rounded once to the nearest sample. For the four-cylinder engine, firing frequency is RPM / 30.
+- `inspect` measures the mono 44.1 kHz PCM that feeds the effects. Onset is the first sample
+  above 1% of the clip peak. Silence is reported as -180 dBFS and a null onset. Full-scale counts
+  flag possible clipping. Inspect the waveform or listen for stray sounds near a cue.
+- Each output has a companion `.json` with pre-encoding levels, onset, frame count and byte size.
+  Takes also record model, prompt, seed and processing. Mixes record their recipe. Reuse the same
+  inputs and versions when recreating a sound. Different inference libraries can change the result.
+- Source WAVs can be float or PCM and are downmixed and resampled. Maximum duration per effect
+  or bank is 60 seconds including tails and guards. For longer collections use multiple banks.
+
+## Ship a bank
+
+```sh
+python tools/foley pack out/parry.wav out/hit.wav out/step.wav -o out/fight.ogg --quality 4
+```
+
+Pass explicit WAV paths. Names must be unique. Ship `fight.ogg` and `fight.ogg.json` together.
+The bank index only lists names, frame ranges and measurements. Keep generation prompts and masters
+with the development project. The silent gaps isolate adjacent sounds during compression. They are
+removed when reading individual clips.
+
+```rust
+use susuki::sound::load_bank;
+use std::path::Path;
+
+let bank = load_bank(Path::new("audio/fight.ogg"))?;
+// Inside Play::sound, once per confirmed collision at the point of contact.
+sound.play(&bank["parry"], 0.6, pan, 1.0);
+```
+
+Load once at startup. `load_bank` also works with a mounted Susuki file pack. Use
+`decode_bank(audio_bytes, index_bytes)` for embedded data. The game decides when and where to play.
+Clips in the bank are sample-indexed. Event dispatch in Field still follows its simulation ticks.
+
+Choose Vorbis (`.ogg`, quality 0–10, default 4) for small downloads. Choose FLAC for exact PCM16
+transients or loops, WAV for editing. All decode to mono f32 in memory, about 176 KB per second.
+A compression test on Rainstrike's 13 original WAVs (615,932 bytes) gave a roughly 57 KB Vorbis
+bank including its index, or about 214 KB with FLAC, after conversion to the mixer's 44.1 kHz.

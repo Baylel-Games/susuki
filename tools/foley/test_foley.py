@@ -1,6 +1,8 @@
 """No model, hub or game installation needed. Codec tests use ffmpeg when available."""
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -116,6 +118,36 @@ class Foley(unittest.TestCase):
         self.assertEqual(len(index["clips"]), 12)
         self.assertIn("parry", index["clips"])
         self.assertLess(dsp.stats(audio)["peak_dbfs"], -2)
+
+    @unittest.skipUnless(os.environ.get("SUSUKI_FIELD_EXE"), "set SUSUKI_FIELD_EXE for GPU test")
+    def test_only_parry_changes_on_the_logged_frame(self):
+        source = showcase.ROOT/"parry.wav"
+        cue = dsp.apply(dsp.read(source), ["trim", "pitch=-3", "fade=1,20", "peak=-3"])
+        bank = self.root/"duel.ogg"
+        assets.save(bank, *assets.pack([("parry", cue)]))
+        env = os.environ.copy()
+        env.pop("SUSUKI_FOLEY", None)
+
+        def capture(name):
+            output = self.root/name
+            result = subprocess.run([env["SUSUKI_FIELD_EXE"], "--bench", "--scene", "fight-test",
+                                     "--wav", str(output)], env=env, text=True, capture_output=True,
+                                    check=True, errors="replace")
+            mark = re.search(r"frame (\d+): the guard turns the blow aside", result.stdout)
+            self.assertIsNotNone(mark)
+            rate, audio = wavfile.read(output)
+            self.assertEqual(rate, dsp.RATE)
+            return int(mark.group(1)), audio.astype(float)
+
+        frame, original = capture("original.wav")
+        env["SUSUKI_FOLEY"] = str(bank)
+        changed_frame, changed = capture("edited.wav")
+        self.assertEqual(frame, changed_frame)
+        difference = np.max(np.abs(changed-original), axis=1)
+        audible = np.flatnonzero(difference > .01*difference.max())
+        self.assertTrue(audible.size)
+        # Field reports one-based 60 Hz frame numbers.
+        self.assertEqual(1 + audible[0] // (dsp.RATE//60), frame)
 
 
 if __name__ == "__main__":

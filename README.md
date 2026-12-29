@@ -202,11 +202,14 @@ example. Games decide when to save and how to restore; the field keeps only its 
   per animation; the game uses them when the assets have them and the flat sprites otherwise.
 - **Sound.** `src/sound.rs` (over [rodio](https://github.com/RustAudio/rodio)) plays short clips left and right, loops
   a piece of music, and makes wind and rain as it goes: the wind swells with the same gusts that bend the grass
-  where the player stands. A game says `has_sound` and plays its sounds in `Play::sound`. The field makes its fight
+  where the player stands. A game says `has_sound` and plays its sounds in `Play::sound`. By default the field makes its fight
   sounds from noise and tones (`examples/field/sounds.rs`), so the only sound file is its music,
   `music/field.ogg` (Vorbis; `.mp3`, `.flac` or `.wav` work too, Opus does not). In the browser build it is part of the
   download. Nothing sounds
   before the first key or click, M or `--mute` turns it off, and `--bench --wav FILE` writes a run's sound to a file.
+- **[Foley](tools/foley/README.md).** Generate effects and dialogue offline, edit WAVs in layers and pack a set
+  of named cues into one Ogg Vorbis, FLAC or WAV file and its index. Try the 12-cue Field demo or the
+  ambush scene. Only the finished bank and index go in the game.
 - **Video.** `--bench --video FILE` films a run at 60 frames a second without loss (needs ffmpeg), and a game can direct its
   own camera through `Play::camera`. `node tools/make-reel.js` films the field's trailer and cuts it to the music.
 - **Gamepad.** Left stick or d-pad moves, right stick turns and tilts the camera (not in the field), A/X or the right trigger

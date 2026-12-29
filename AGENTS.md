@@ -24,6 +24,15 @@ cargo run --release --example lab -- --bench --scene cutscene                   
 cargo test --release --example viraj                                    # a game's own tests; also with lamplighter and rainstrike. The rally's take 90 seconds
 ```
 
+## Make sound effects
+
+Read [Foley](tools/foley/README.md). Run `python tools/foley effects` for the available operations and defaults.
+Keep source WAVs in the development project. Use `python tools/foley inspect FILE.wav` to check lead-in and
+peak level. Pack the edited takes with `python tools/foley pack out/hit.wav out/step.wav -o out/fight.ogg`.
+Ship only the bank and its adjacent JSON index. Load once with `sound::load_bank` and play the named clips
+when gameplay events fire. To try the bank in Field set `SUSUKI_FOLEY` to its path before starting the game.
+Run `python -m unittest discover -s tools/foley` after changing the tools.
+
 ## See, hear and test a change
 
 **Use `--bench`: it opens no window.** Without it a game opens one on the user's screen and waits for keys.
