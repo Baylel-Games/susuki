@@ -1,8 +1,10 @@
-//! Gamepads. Every pad that is plugged in drives the same player: the left stick or the d-pad moves, the right
+//! Gamepads. Use `poll_with` for per-player actions. With `poll` every pad
+//! drives the same player: the left stick or the d-pad moves, the right
 //! stick turns and tilts the camera, the lower and left face buttons and the right trigger are the first action,
 //! the right face button and the bumpers the second, Start starts again. The upper face button, a press of the right
 //! stick and the left trigger are a game's three skills.
 
+use crate::input::Actions;
 use gilrs::{Axis, Button, EventType, Gilrs};
 
 /// What the pads ask for this frame.
@@ -37,7 +39,7 @@ pub struct Pads {
 /// A stick is never quite at rest: this much of its travel counts as none.
 const SLACK: f32 = 0.2;
 
-fn eased(v: f32) -> f32 {
+pub(crate) fn eased(v: f32) -> f32 {
     if v.abs() < SLACK { 0.0 } else { v.signum() * (v.abs() - SLACK) / (1.0 - SLACK) }
 }
 
@@ -47,9 +49,30 @@ impl Pads {
     }
 
     pub fn poll(&mut self) -> PadState {
+        self.poll_with(&mut [])
+    }
+
+    /// Current session IDs and display names for a player assignment menu.
+    pub fn connected(&self) -> impl Iterator<Item = (usize, String)> + '_ {
+        self.gilrs.iter().flat_map(|g| g.gamepads()).map(|(id, pad)| (id.into(), pad.name().to_owned()))
+    }
+
+    /// Poll once per frame. Deliver each event to the players before combining
+    /// physical controls for the original single-player return value.
+    pub fn poll_with(&mut self, players: &mut [&mut Actions]) -> PadState {
         let mut s = PadState::default();
         let Some(gilrs) = &mut self.gilrs else { return s };
         while let Some(event) = gilrs.next_event() {
+            let id = usize::from(event.id);
+            for actions in players.iter_mut() {
+                match event.event {
+                    EventType::ButtonPressed(button, _) => actions.button(id, button, true),
+                    EventType::ButtonReleased(button, _) => actions.button(id, button, false),
+                    EventType::AxisChanged(axis, value, _) => actions.axis(id, axis, value),
+                    EventType::Disconnected => actions.disconnect(id),
+                    _ => {}
+                }
+            }
             if let EventType::ButtonPressed(button, _) = event.event {
                 match button {
                     Button::South | Button::West | Button::RightTrigger2 => s.primary = true,

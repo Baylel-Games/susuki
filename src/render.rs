@@ -194,7 +194,7 @@ pub struct Globals {
     pub tiles: [f32; 4],
     /// The same: cells across and down the map, tiles on the sheet, unused.
     pub tiles2: [f32; 4],
-    /// Shadows on the ground: px either side of a shadow's edge that are dithered (0: a hard edge), unused.
+    /// Ground shadows: dithered edge in px, then light blocked per RGB channel (0..255, default 120).
     pub shadow: [f32; 4],
 }
 
@@ -333,8 +333,9 @@ pub struct Renderer {
     /// The last buffer of `timing` must be left alone until they are taken.
     asked: Option<(Arc<OnceLock<bool>>, bool)>,
     pub max_size: u32,
-    /// The font picture, for a second UI.
+    /// One font sheet shared by the low-resolution UI and the window-sized HUD.
     font: wgpu::TextureView,
+    font_data: crate::ui::BitmapFont,
     /// A UI drawn at the window's resolution over the stretched picture: made the first time `set_hud` is given one.
     hud: Option<Hud>,
     /// The format of what the picture is stretched onto: the window's, or the picture's own without a window.
@@ -352,6 +353,40 @@ struct Hud {
     quads: wgpu::Buffer,
     capacity: usize,
     count: usize,
+}
+
+fn upload_font(device: &wgpu::Device, queue: &wgpu::Queue, data: &crate::ui::BitmapFont) -> wgpu::TextureView {
+    let (pixels, width, height) = data.picture();
+    let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("font"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    queue.write_texture(
+        texture.as_image_copy(),
+        pixels,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width), rows_per_image: Some(height) },
+        size,
+    );
+    texture.create_view(&Default::default())
+}
+
+fn ui_bind(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, size: &wgpu::Buffer, font: &wgpu::TextureView) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ui"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: size.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(font) },
+        ],
+    })
 }
 
 /// The UI's bind group layout (a size and the font) and its pipeline for a target of this format.
@@ -509,8 +544,10 @@ impl Renderer {
         lighting: &str,
     ) -> Result<Self, String> {
         let max_size = device.limits().max_texture_dimension_2d;
-        if assets.atlas_h > max_size {
-            return Err(format!("the atlas is {} px tall, this adapter allows {max_size}", assets.atlas_h));
+        let layers = assets.atlas_layers();
+        let rows = assets.atlas_h / layers;
+        if rows > max_size || ATLAS_W > max_size {
+            return Err(format!("each atlas layer is {ATLAS_W} x {rows} px, this adapter allows {max_size}"));
         }
         let set = &assets.sprites;
         if set.atlas_w > max_size || set.atlas_h > max_size {
@@ -519,7 +556,12 @@ impl Renderer {
         let float = wgpu::TextureSampleType::Float { filterable: false };
         let uint = wgpu::TextureSampleType::Uint;
         let bgl = |label: &str, entries: &[wgpu::BindGroupLayoutEntry]| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
-        let slices_layout = bgl("slices", &[uniform_entry(), tex_entry(1, float)]);
+        let mut pages = tex_entry(1, float);
+        pages.ty = wgpu::BindingType::Texture {
+            sample_type: float, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false,
+        };
+        let slices_layout = bgl("slices", &[uniform_entry(), pages]);
+        let sprites_layout = bgl("sprites", &[uniform_entry(), tex_entry(1, float)]);
         let lamps_layout = bgl("lamps", &[tex_entry(2, uint), tex_entry(5, float)]);
         let spread_layout = bgl("spread", &[tex_entry(3, uint)]);
         // 6 and 7 are the see-through things' colour and info, which only the see-through light pipelines read
@@ -588,8 +630,10 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        // Flat sprites share the slices' bind group layout (globals + an atlas) and differ in what they write:
-        // solid ones colour, info and depth like a slice; effects two blended pictures, reading depth only.
+        // Flat sprites keep their own single-layer sheet.
+        let sprite_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sprites"), bind_group_layouts: &[Some(&sprites_layout)], immediate_size: 0,
+        });
         let sprites_module = device.create_shader_module(wgpu::include_wgsl!("shaders/sprites.wgsl"));
         let sprite_attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4, 2 => Uint16x4, 3 => Sint16x4, 4 => Unorm8x4, 5 => Unorm8x4];
         let blended = |blend| Some(wgpu::ColorTargetState { format: COLOUR, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL });
@@ -597,7 +641,7 @@ impl Renderer {
         let sprite_pipeline = |label: &str, entry: &str, write_depth: bool, targets: &[Option<wgpu::ColorTargetState>]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(&pl),
+                layout: Some(&sprite_pl),
                 vertex: wgpu::VertexState {
                     module: &sprites_module,
                     entry_point: Some("vs"),
@@ -657,7 +701,7 @@ impl Renderer {
             &queue,
             &wgpu::TextureDescriptor {
                 label: Some("atlas"),
-                size: wgpu::Extent3d { width: ATLAS_W, height: assets.atlas_h, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d { width: ATLAS_W, height: rows, depth_or_array_layers: layers },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -675,12 +719,16 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let atlas_view = atlas.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
         let slices_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("slices"),
             layout: &slices_layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas_view) },
             ],
         });
         let sprite_atlas = device.create_texture_with_data(
@@ -701,7 +749,7 @@ impl Renderer {
         );
         let sprites_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sprites"),
-            layout: &slices_layout,
+            layout: &sprites_layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&sprite_atlas.create_view(&Default::default())) },
@@ -719,37 +767,11 @@ impl Renderer {
             let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: PASSES as u64 * 16, usage, mapped_at_creation: false });
             (set, buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC), buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ))
         });
-        let font_view;
+        let font_data = crate::ui::BitmapFont::default();
+        let font_view = upload_font(&device, &queue, &font_data);
         let ui = {
-            let (w, h) = crate::ui::FONT_SIZE;
-            let extent = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
-            let font = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("font"),
-                size: extent,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture: &font, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                &crate::ui::font_picture(),
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h) },
-                extent,
-            );
-            font_view = font.create_view(&Default::default());
             let (layout, pipeline) = ui_pipeline(&device, COLOUR);
-            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("ui"),
-                layout: &layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&font_view) },
-                ],
-            });
+            let bind = ui_bind(&device, &layout, &globals, &font_view);
             (pipeline, bind, Self::ui_buffer(&device, 1024), 1024, 0)
         };
         let layouts = [lamps_layout, spread_layout, light_layout, blit_layout];
@@ -796,6 +818,7 @@ impl Renderer {
             asked: None,
             max_size,
             font: font_view,
+            font_data,
             hud: None,
             screen_format: window_format.unwrap_or(COLOUR),
             screen: None,
@@ -809,6 +832,20 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
+    }
+
+    /// Use one bitmap font for both UI paths. Unchanged sheets are never re-uploaded.
+    /// `app` calls this after `Play::ui`. A standalone loop can pass `&ui.font` here.
+    pub fn set_font(&mut self, font: &crate::ui::BitmapFont) {
+        if self.font_data.same_sheet(font) {
+            return;
+        }
+        self.font = upload_font(&self.device, &self.queue, font);
+        self.font_data = font.clone();
+        self.ui.1 = ui_bind(&self.device, &self.ui.0.get_bind_group_layout(0), &self.globals, &self.font);
+        if let Some(hud) = &mut self.hud {
+            hud.bind = ui_bind(&self.device, &hud.pipeline.get_bind_group_layout(0), &hud.size, &self.font);
+        }
     }
 
     /// The UI every frame from now on is drawn with, over the finished picture; an empty list for none.
@@ -832,14 +869,7 @@ impl Renderer {
             }
             let (layout, pipeline) = ui_pipeline(&self.device, self.screen_format);
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("hud size"), size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("hud"),
-                layout: &layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.font) },
-                ],
-            });
+            let bind = ui_bind(&self.device, &layout, &buffer, &self.font);
             self.hud = Some(Hud { pipeline, bind, size: buffer, quads: Self::ui_buffer(&self.device, 1024), capacity: 1024, count: 0 });
         }
         let Some(hud) = &mut self.hud else { return };

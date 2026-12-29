@@ -6,9 +6,9 @@ const { execFileSync } = require("child_process");
 const path = require("path");
 const root = path.join(__dirname, "..");
 const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit" });
-run("cargo", ["run", "--release", "--", "--pack", "target/web-assets.pack"]);
+require("./smart-build.js").bakeWeb("field", path.join(root, "web/pkg"));
 for (const game of ["field", "viraj"]) {
-  run("cargo", ["build", "--release", "--target", "wasm32-unknown-unknown", "--example", game]);
+  run("cargo", ["build", "--release", "--locked", "--target", "wasm32-unknown-unknown", "--example", game]);
   run("wasm-bindgen", ["--target", "web", "--no-typescript", "--out-dir", "web/pkg", path.join(process.env.CARGO_TARGET_DIR || "target", "wasm32-unknown-unknown", "release", "examples", `${game}.wasm`)]);
 }
 run(process.execPath, ["tools/pack-viraj.js"]);

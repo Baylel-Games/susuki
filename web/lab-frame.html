@@ -36,9 +36,11 @@
     status.textContent = problem;
   } else {
     try {
-      const { default: init } = await import("./pkg/lab.js");
+      const { default: init, PreparedLoader, run } = await import("./pkg/lab.js");
+      const { loadPrepared } = await import("./prepared.js");
       try {
         await init();
+        run(await loadPrepared("./pkg/lab.art.json", PreparedLoader));
       } catch (e) {
         if (!expected(text(e))) throw e;
       }

@@ -1,7 +1,9 @@
 // Runs the browser test page (web/lab.html) in a hidden Chrome or Edge and says PASS or FAIL: no window opens.
 //   node tools/build-lab.js        first, to build what it tests
-//   node tools/test-lab.js [--browser chrome|edge] [--dpr 2] [--size 1280x720] [--phone] [--only scenes|pointer|motion]
-// It checks three things:
+//   node tools/test-lab.js [--browser chrome|edge] [--dpr 2] [--size 1280x720] [--phone] [--only scenes|pointer|motion|controls|releases]
+//   node tools/build-web.js        before --only releases, which checks Field and Rainstrike independently of the lab
+// By default it checks four things:
+//   controls  remap a key, reload, restore defaults and switch the menu language
 //   scenes   every scene and variant starts, draws something and reports no error or warning
 //   pointer  with a real mouse move, the cross of the pointer scene is drawn exactly under the pointer and a button
 //            lights up under it, with the UI in the picture, sharp and one to one. With --phone: a finger instead
@@ -21,7 +23,13 @@ const exes = {
 };
 const exe = (exes[which] || []).find(fs.existsSync);
 if (!exe) { console.error("no " + which + " found: try --browser edge or --browser chrome"); process.exit(2); }
-if (!fs.existsSync(path.join(root, "web/pkg/lab_bg.wasm"))) { console.error("web/pkg/lab_bg.wasm is missing: run node tools/build-lab.js first"); process.exit(2); }
+const required = only === "releases" ? ["pkg/field_bg.wasm", "pkg/field.art.json", "rainstrike/rainstrike_bg.wasm", "rainstrike/rainstrike.art.json"] : ["pkg/lab_bg.wasm"];
+for (const name of required) {
+  if (!fs.existsSync(path.join(root, "web", name))) {
+    console.error(`web/${name} is missing: run node tools/build-${only === "releases" ? "web" : "lab"}.js first`);
+    process.exit(2);
+  }
+}
 
 const port = 8790 + Math.floor(Math.random() * 100), debug = port + 1000;
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "susuki-lab-"));
@@ -96,20 +104,52 @@ window.__watch = async (secs) => {
     if (d.id) open[d.id](d);
     else if (d.method === "Runtime.exceptionThrown") { const t = d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text; if (!t.includes("Using exceptions for control flow")) errors.push(t.split("\n")[0]); }
     else if (d.method === "Runtime.consoleAPICalled" && ["error", "warning"].includes(d.params.type)) errors.push(d.params.type + ": " + d.params.args.map((a) => a.value ?? a.description ?? "").join(" ").split("\n")[0]);
+    else if (d.method === "Log.entryAdded" && d.params.entry.level === "error") errors.push(d.params.entry.text);
   };
   const send = (method, params = {}) => new Promise((r) => { open[++id] = r; ws.send(JSON.stringify({ id, method, params })); });
   const run = async (js) => { const d = await send("Runtime.evaluate", { expression: js, awaitPromise: true, returnByValue: true }); if (d.result.exceptionDetails) throw new Error(d.result.exceptionDetails.exception?.description || d.result.exceptionDetails.text); return d.result.result.value; };
   const go = async (url, secs = 2.5) => { errors.length = 0; await send("Page.navigate", { url: `http://127.0.0.1:${port}/${url}` }); await wait(secs * 1000); await run(HELPERS); };
   await send("Runtime.enable");
   await send("Page.enable");
+  if (only === "releases") await send("Log.enable");
   if (has("phone")) {
     await send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: dpr, mobile: true });
     await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   }
   const version = (await send("Browser.getVersion")).result.product;
   console.log(`${version}, ${W} x ${H} CSS px, ${dpr} device px to the CSS px${has("phone") ? ", as a phone with touch" : ""}`);
-  await go("lab.html", 0.5);
+  await go(only === "releases" ? "index.html" : "lab.html", 0.5);
   if (!(await run("!!navigator.gpu"))) { console.error("this browser has no WebGPU here"); return stop(2); }
+
+  if (only === "releases") {
+    for (const [game, url] of [["field", "play.html?game=field"], ["rainstrike", "rainstrike/"]]) {
+      await go(url, 0.5);
+      // Field hides its load panel before the first GPU frame. Rainstrike removes
+      // its boot panel on readiness. Check the game canvas itself in both cases.
+      let sample;
+      const deadline = Date.now() + 30000;
+      do {
+        sample = await run(`(async () => {
+          const overlay = document.querySelector("#load, #boot");
+          const panel = overlay && overlay.getClientRects().length;
+          if (panel) return {status:overlay.innerText.trim()};
+          if (!document.querySelector("canvas#game")) return {status:"missing game canvas"};
+          const img = await __grab();
+          const colours = new Set(), pixels = new Uint32Array(img.data.buffer);
+          for (let i = 0; i < pixels.length && colours.size < 16; i += 17) colours.add(pixels[i]);
+          const paths = performance.getEntriesByType("resource").map(r => new URL(r.name).pathname);
+          const prepared = paths.some(p => p.endsWith("/${game}.art.json")) && paths.some(p => p.endsWith(".bin"));
+          return {drawn:colours.size >= 8 && prepared, status:img.width + "x" + img.height +
+            ", " + colours.size + "+ sampled colours, prepared assets " + (prepared ? "loaded" : "missing")};
+        })()`);
+        if (sample.drawn || errors.length) break;
+        await wait(250);
+      } while (Date.now() < deadline);
+      await wait(300);
+      say(sample.drawn && !errors.length, game + " starts, draws and clears its loading screen: " +
+        sample.status + (errors.length ? " | " + errors.join(" | ") : ""));
+    }
+  }
 
   if (!only || only === "scenes") {
     await go("lab.html", 1);
@@ -122,6 +162,43 @@ window.__watch = async (secs) => {
     bad.forEach((l) => console.log("      " + l.trim()));
     const fps = lines.map((l) => Number((l.match(/(\d+) fps/) || [])[1])).filter(Boolean).sort((a, b) => a - b);
     if (fps.length) console.log(`      frames a second, slowest to fastest scene: ${fps[0]} to ${fps.at(-1)} (a hidden browser; not a measurement of speed)`);
+  }
+
+  if (!only || only === "controls") {
+    const key = async (code, key, windowsVirtualKeyCode) => {
+      for (const type of ["rawKeyDown", "keyUp"]) {
+        await send("Input.dispatchKeyEvent", {type, code, key, windowsVirtualKeyCode});
+        await wait(100);
+      }
+    };
+    // Both demos use the same opaque white for their labels. Ignore the moving background.
+    const letters = () => run(`(async () => {
+      const {data} = await __grab();
+      let n = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i] === 240 && data[i+1] === 236 && data[i+2] === 222) n++;
+      }
+      return n;
+    })()`);
+    const binding = () => run(`JSON.parse(localStorage.getItem("susuki-lab-input/bindings/progress.json"))?.data?.play?.primary`);
+    await go("lab-frame.html?scene=input");
+    const original = await letters();
+    await key("KeyR", "r", 82);
+    await key("KeyK", "k", 75);
+    const mapped = await letters();
+    const saved = await binding();
+    say(saved?.some(c => c.Key === "KeyK") && saved.some(c => c.Button === "South") &&
+      mapped > 0 && mapped !== original && !errors.length, "remapping updates the prompt and preserves the pad button");
+    await go("lab-frame.html?scene=input");
+    say((await letters()) === mapped && !errors.length, "the remapped prompt survives a page reload");
+    await key("Backspace", "Backspace", 8);
+    say(!(await binding()) && (await letters()) === original && !errors.length, "restoring defaults clears the override and restores the prompt");
+    await go("lab-frame.html?scene=language");
+    const tr = await letters();
+    await key("Enter", "Enter", 13);
+    const en = await letters();
+    await key("Enter", "Enter", 13);
+    say(en > 0 && en !== tr && (await letters()) === tr && !errors.length, "the live menu changes language and switches back");
   }
 
   if (!only || only === "pointer") {

@@ -82,11 +82,72 @@ pub struct Light {
 
 /// What the time of day does to the picture: every pixel (but a lamp's) is multiplied by `mul` and has `add`
 /// (0..255) added; `dark` 0..1 is how much the lights count.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sky {
     pub mul: [f32; 3],
     pub add: [f32; 3],
     pub dark: f32,
+}
+
+/// A colour adjustment on top of the scene's day or custom [`Sky`].
+/// A [`crate::cinematic::Track`] can fade it over time without changing weather or the clock.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LightingPreset {
+    /// Brightness of ambient light. 1 preserves it, 0 removes it. Point lights retain their own gain.
+    pub ambient: f32,
+    /// Per-channel colour gain. Emissive pixels keep their original colours.
+    pub mul: [f32; 3],
+    /// Per-channel offsets in 0..255 units after applying the gain.
+    pub add: [f32; 3],
+    /// Fraction of each ground colour channel left in full shadow, clamped to 0..1.
+    pub shadow_tint: [f32; 3],
+}
+
+impl LightingPreset {
+    /// Susuki's original neutral shadows and unaltered day cycle.
+    pub const NEUTRAL: Self = Self {
+        ambient: 1.0, mul: [1.0; 3], add: [0.0; 3], shadow_tint: [135.0 / 255.0; 3],
+    };
+
+    /// Warm highlights and cool shadows for late afternoon.
+    pub const GOLDEN_HOUR: Self = Self {
+        ambient: 1.05, mul: [1.12, 0.96, 0.76], add: [9.0, 3.0, 5.0], shadow_tint: [0.40, 0.48, 0.69],
+    };
+
+    fn apply(self, sky: Option<Sky>) -> Option<Sky> {
+        if self.ambient == 1.0 && self.mul == [1.0; 3] && self.add == [0.0; 3] {
+            return sky;
+        }
+        let base = sky.unwrap_or(Sky { mul: [1.0; 3], add: [0.0; 3], dark: 0.0 });
+        let gain = self.mul.map(|v| v * self.ambient.max(0.0));
+        Some(Sky {
+            mul: [0, 1, 2].map(|i| base.mul[i] * gain[i]),
+            add: [0, 1, 2].map(|i| base.add[i] * gain[i] + self.add[i]),
+            dark: base.dark,
+        })
+    }
+}
+
+impl Default for LightingPreset {
+    fn default() -> Self {
+        Self::NEUTRAL
+    }
+}
+
+impl crate::cinematic::Blend for LightingPreset {
+    fn blend(self, to: Self, amount: f32) -> Self {
+        // Keep endpoints exact, including the neutral preset's grade bypass.
+        if amount <= 0.0 { return self; }
+        if amount >= 1.0 { return to; }
+        let mix = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|i| a[i].blend(b[i], amount));
+        Self {
+            ambient: self.ambient.blend(to.ambient, amount),
+            mul: mix(self.mul, to.mul),
+            add: mix(self.add, to.add),
+            shadow_tint: mix(self.shadow_tint, to.shadow_tint),
+        }
+    }
 }
 
 impl Sky {
@@ -430,6 +491,8 @@ pub struct Scene {
     pub meadow: Option<Meadow>,
     /// A colour for the whole picture that is not the time of day's: when set it is used in its place.
     pub grade: Option<Sky>,
+    /// Blended on top of the current time of day or `grade`. Neutral by default.
+    pub lighting: LightingPreset,
     pub time: f32,
     /// The time of day, 0..1 (0 midnight, 0.5 noon): it colours the whole picture and brings the lights up at
     /// night. `None`: no time of day (a meadow then gets its dusk, anything else is left as painted).
@@ -586,6 +649,7 @@ impl Scene {
             streets,
             meadow: None,
             grade: None,
+            lighting: LightingPreset::default(),
             time: 0.0,
             day: None,
             day_secs: 0.0,
@@ -781,16 +845,14 @@ impl Scene {
         Ok(scene)
     }
 
-    /// The sky now: the time of day's if there is one, dusk over a meadow, otherwise none.
+    /// The current colour grade with the lighting preset applied. Meadows default to dusk.
     pub fn sky(&self) -> Option<Sky> {
-        if self.grade.is_some() {
-            return self.grade;
-        }
-        match (self.day, &self.meadow) {
+        let base = self.grade.or_else(|| match (self.day, &self.meadow) {
             (Some(day), _) => Some(Sky::at(day)),
             (None, Some(_)) => Some(Sky::DUSK),
             _ => None,
-        }
+        });
+        self.lighting.apply(base)
     }
 
     /// Looks again at where the still objects stand. `update` does it by itself when objects were added or taken
@@ -1555,6 +1617,98 @@ mod tests {
 
     fn camera() -> (Camera, Options) {
         (Camera { center: [100.0, 100.0], angle: 0.3, view: [400.0, 300.0], squash: 0.75, shake: [0.0, 0.0] }, Options { spacing: 1.0, top_first: true })
+    }
+
+    #[test]
+    fn lighting_presets_blend_on_the_day_or_game_grade() {
+        use crate::cinematic::{Blend, Ease, Track};
+        let neutral = LightingPreset::NEUTRAL;
+        let gold = LightingPreset::GOLDEN_HOUR;
+        assert_eq!(gold.blend(neutral, 1.0), neutral);
+        assert_eq!(gold.blend(neutral, -0.5), gold);
+        let track = Track::new(neutral).at(4.0, gold, Ease::Smooth);
+        let half = track.sample(2.0);
+        assert!(close(half.mul, [1.06, 0.98, 0.88]));
+        assert!(close(half.add, [4.5, 1.5, 2.5]));
+        assert!((half.ambient - 1.025).abs() < 1e-5);
+        assert!(close(half.shadow_tint, gold.shadow_tint.map(|t| (t + 135.0 / 255.0) / 2.0)));
+
+        let mut scene = Scene::new(vec![], [200.0; 2], None, Effects::default());
+        assert_eq!(scene.sky(), None);
+        scene.day = Some(0.5);
+        scene.day_secs = 8.0;
+        assert_eq!(scene.sky(), Some(Sky::at(0.5)));
+        scene.lighting = track.sample(4.0);
+        scene.update(2.0);
+        let sky = scene.sky().unwrap();
+        assert_eq!(scene.day, Some(0.75));
+        assert_eq!(sky.dark, Sky::DUSK.dark);
+        assert!(close(sky.mul, [1.08 * 1.12 * 1.05, 0.95 * 0.96 * 1.05, 0.80 * 0.76 * 1.05]));
+        assert!(close(sky.add, [8.0 * 1.12 * 1.05 + 9.0, 2.0 * 0.96 * 1.05 + 3.0, 12.0 * 0.76 * 1.05 + 5.0]));
+        scene.grade = Some(Sky::at(0.0));
+        assert_eq!(scene.sky().unwrap().dark, 1.0);
+        scene.lighting = neutral;
+        assert_eq!(scene.sky(), scene.grade);
+    }
+
+    #[test]
+    fn lighting_preserves_weather_and_point_lights() {
+        let assets = assets();
+        let (cam, _) = camera();
+        let mut scene = Scene::new(vec![], [200.0; 2], None, Effects::default());
+        scene.day = Some(0.0);
+        scene.weather = Weather { rain: 0.75, fog: 0.5 };
+        scene.lights.push(Light { pos: cam.center, radius: 99.0, colour: [1.0, 0.8, 0.6], strength: 0.7 });
+        let base = crate::app::globals(&assets, &scene, &cam, true, true);
+        assert_eq!(base.shadow, [0.0, 120.0, 120.0, 120.0]);
+        scene.lighting = LightingPreset { shadow_tint: [-1.0, 0.4, 1.5], ..LightingPreset::GOLDEN_HOUR };
+        let gold = crate::app::globals(&assets, &scene, &cam, true, true);
+        assert_eq!(gold.shadow, [0.0, 255.0, 153.0, 0.0]);
+        assert_eq!(gold.weather, base.weather);
+        assert_eq!(gold.lights, base.lights);
+        assert_eq!(gold.light_col, base.light_col);
+        assert_ne!(gold.grade_mul, base.grade_mul);
+    }
+
+    // Needs a GPU. Check the opaque and translucent light passes, including pixels excluded from grading.
+    #[test]
+    #[ignore]
+    fn lighting_keeps_lamps_and_ui_and_tints_both_shadow_paths() {
+        let mut assets = assets();
+        assets.background = [200; 3];
+        let (mut cam, opts) = camera();
+        cam.angle = 0.0;
+        let mut renderer = crate::app::headless(&assets, (400, 300)).unwrap();
+        let mut ui = crate::ui::Ui::default();
+        ui.clear(cam.view);
+        ui.rect(0.0, 0.0, 4.0, 4.0, crate::ui::WHITE);
+        renderer.set_ui(&ui.quads);
+        let mut scene = Scene::new(vec![
+            Object { def: assets.def("gunship").unwrap(), pos: [40.0, 120.0], alt: 84.0, ..Object::default() },
+            Object { def: assets.def("lantern@1.5").unwrap(), pos: [200.0, 120.0], ..Object::default() },
+        ], [400.0, 300.0], None, Effects::default());
+        let mut draw = |scene: &Scene| {
+            let (mut instances, mut extras) = (Vec::new(), Extras::default());
+            scene.emit_with(&assets, &cam, &opts, &mut instances, &mut extras);
+            renderer.set_extras(&extras);
+            renderer.draw(&crate::app::globals(&assets, scene, &cam, true, false), &instances, &[], &[], None);
+            renderer.read_picture()
+        };
+        let original = draw(&scene);
+        scene.lighting.ambient = 0.0;
+        let dark = draw(&scene);
+        assert_eq!(&dark[..4], &crate::ui::WHITE);
+        assert!(dark.chunks_exact(4).any(|p| p[..3] == [255, 190, 96]), "lamp still emits");
+        assert!(dark.chunks_exact(4).any(|p| p[..3] == [0; 3]), "ambient went to zero");
+        scene.lighting = LightingPreset::NEUTRAL;
+        assert!(original == draw(&scene));
+        scene.lighting.shadow_tint = [0.25, 0.5, 0.75];
+        for (opacity, expected) in [(1.0, [50, 100, 150]), (0.5, [125, 150, 175])] {
+            scene.objects[0].opacity = opacity;
+            let image = draw(&scene);
+            let matches = image.chunks_exact(4).filter(|p| (0..3).all(|i| p[i].abs_diff(expected[i]) <= 1)).count();
+            assert!(matches > 100, "only {matches} tinted shadow pixels at opacity {opacity}");
+        }
     }
 
     #[test]

@@ -29,7 +29,7 @@ struct Globals {
   weather: vec4<f32>,     // rain 0..1, fog 0..1, dither pattern 0 noise / 2 coarse / 4 fine, steps in a light
   tiles: vec4<f32>,       // the ground's tile layer: the map's corner x, y in the world, px along a tile (0: none), tiles in a row of the sheet
   tiles2: vec4<f32>,      // cells across and down the map, tiles on the sheet
-  shadow: vec4<f32>,      // px either side of a ground shadow's edge that are dithered (0: a hard edge)
+  shadow: vec4<f32>,      // dithered edge in px, then RGB blocked in full shadow (0..255)
 }
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var colour_tex: texture_2d<f32>;
@@ -413,9 +413,9 @@ fn light(pos: vec4<f32>, fx: bool, see_through: bool) -> vec4<f32> {
     out = px(acc / m * 255.0) * a + ground * (1.0 - a);
   } else if (g.shadow.x < 0.5) {
     // a shadow darkens the ground, it does not cover it: what is painted there (a tile, a road marking) stays readable
-    if ((me.g & SHADOW) != 0u) { out = ground * (1.0 - 120.0 / 255.0); }
+    if ((me.g & SHADOW) != 0u) { out = ground * (vec3<f32>(1.0) - g.shadow.yzw / 255.0); }
   } else if (soft_shadow(p, (me.g & SHADOW) != 0u, speck)) {
-    out = ground * (1.0 - 120.0 / 255.0);
+    out = ground * (vec3<f32>(1.0) - g.shadow.yzw / 255.0);
   }
   // the shadows and outlines of see-through objects and sprites go on the ground here: see_through.wgsl
   if (see_through) { out = st_under(p, out, me); }

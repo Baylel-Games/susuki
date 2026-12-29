@@ -1,6 +1,6 @@
-//! Where the engine reads its files from: the disk, or a pack held in memory. A browser has no disk, so a browser
-//! build carries its assets and levels as one pack (`write_pack` makes it, `mount` opens it) and everything that
-//! loads through `read` works the same in both.
+//! Disk and in-memory files share the same read API. Prepared releases mount their levels, tile
+//! sheets and other runtime files here. Stack and sprite textures travel in separate streams.
+//! The original source pack loader also uses this format.
 //!
 //! A pack is: the number of files (u32), then for each its name's length (u32), its name with `/` between folders,
 //! its length (u32) and its bytes. All numbers little-endian.
@@ -53,6 +53,19 @@ pub fn read_text(path: &Path) -> Result<String, String> {
     String::from_utf8(read(path)?).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// A native user may explicitly open a level they saved outside the release.
+/// Only that path takes precedence. All other reads still use the mounted pack.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn include_level(path: &Path) -> Result<(), String> {
+    if path.is_file() {
+        let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(files) = mounted().write().map_err(|e| e.to_string())?.as_mut() {
+            files.insert(name(path), data);
+        }
+    }
+    Ok(())
+}
+
 pub fn is_file(path: &Path) -> bool {
     match mounted().read().ok().as_ref().and_then(|m| m.as_ref()) {
         Some(files) => files.contains_key(&name(path)),
@@ -63,6 +76,15 @@ pub fn is_file(path: &Path) -> bool {
 /// Writes every file under the folders (and every file) in `from` into one pack at `to`, each under the path it
 /// was found by. Returns how many files went in.
 pub fn write_pack(from: &[&Path], to: &Path) -> Result<usize, String> {
+    let (count, pack) = pack_bytes(from)?;
+    if let Some(dir) = to.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(to, pack).map_err(|e| format!("{}: {e}", to.display()))?;
+    Ok(count)
+}
+
+pub(crate) fn pack_bytes(from: &[&Path]) -> Result<(usize, Vec<u8>), String> {
     fn gather(path: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
         if path.is_dir() {
             let mut inside: Vec<_> = std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?.filter_map(|e| e.ok()).map(|e| e.path()).collect();
@@ -87,9 +109,5 @@ pub fn write_pack(from: &[&Path], to: &Path) -> Result<usize, String> {
         pack.extend((bytes.len() as u32).to_le_bytes());
         pack.extend(bytes);
     }
-    if let Some(dir) = to.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    std::fs::write(to, pack).map_err(|e| format!("{}: {e}", to.display()))?;
-    Ok(files.len())
+    Ok((files.len(), pack))
 }

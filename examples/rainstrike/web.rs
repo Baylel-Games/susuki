@@ -34,10 +34,11 @@ pub fn start(app: &App, el: &ActiveEventLoop) {
     });
 }
 
-pub fn run() {
+#[wasm_bindgen]
+pub fn run(loader: susuki::prepared::PreparedLoader) -> Result<(), String> {
     console_error_panic_hook::set_once();
-    susuki::files::mount(include_bytes!("../../target/rainstrike.pack")).unwrap();
-    let assets = assets::load(std::path::Path::new("art"), None).unwrap();
+    let assets = loader.finish(&[Path::new(ART)])?;
     let g = Game::new(&assets);
-    EventLoop::new().unwrap().spawn_app(App::new(assets, g));
+    EventLoop::new().map_err(|e| e.to_string())?.spawn_app(App::new(assets, g));
+    Ok(())
 }

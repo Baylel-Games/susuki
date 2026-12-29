@@ -58,6 +58,7 @@ fn ten() -> f32 {
     10.0
 }
 
+#[derive(serde::Serialize, Deserialize)]
 pub struct Anim {
     pub name: String,
     pub row: u32,
@@ -75,6 +76,7 @@ impl Anim {
     }
 }
 
+#[derive(serde::Serialize, Deserialize)]
 pub struct SpriteSheet {
     pub id: String,
     /// Width and height of one cell.
@@ -134,6 +136,7 @@ impl SpriteSheet {
 }
 
 /// Every sprite sheet and the atlas they are packed in (RGBA, straight alpha).
+#[derive(serde::Serialize, Deserialize)]
 pub struct SpriteSet {
     pub sheets: Vec<SpriteSheet>,
     pub atlas: Vec<u8>,

@@ -26,9 +26,13 @@ mod hooks;
 #[allow(dead_code)]
 #[path = "../stacks.rs"]
 mod stacks;
+mod golden;
+mod language;
+mod input;
 
 const PACKS: [&str; 2] = ["assets", "examples/lamplighter/assets"];
 
+#[cfg(not(target_arch = "wasm32"))]
 const HELP: &str = "\
 lab [options]
 
@@ -41,6 +45,9 @@ lab [options]
                     shadows, footprints: compare GPU projection with ordinary shadows
                     cutscene: a cutscene over a running scene: the camera, an actor, cues and the handoff. PASS/FAIL
                     tiles: the ground tile demo level
+                    golden: a noon, golden hour and night lighting cycle
+                    language: translated text, extra glyphs and fallback
+                    input: remap controls and change context
                     hud, director: the scenes of examples/hooks.rs (city and director)
                     anything else: a scene of examples/stacks.rs (see-through, mixed, roll-ID, fall-ID, speed-ID ...)
 ";
@@ -442,6 +449,9 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
     match args.scene.as_deref().unwrap_or("pointer") {
         "pointer" => pointer(args, assets),
         "packs" => packs(assets),
+        "golden" => golden::build(assets),
+        "language" => language::build(args, assets),
+        "input" => input::build(assets),
         "combo" => combo(args, assets),
         "cutscene" => cutscene(assets),
         "runners" => {
@@ -474,8 +484,11 @@ fn main() {
     app::main_with(&PACKS, "Lab", &format!("{HELP}{}", app::OPTIONS), &|_| false, &make);
 }
 
-/// In a browser: tools/build-lab.js writes the pack before it builds this.
 #[cfg(target_arch = "wasm32")]
-fn main() {
-    app::web_with(&PACKS, "Lab", include_bytes!("../../target/lab.pack"), &make);
+fn main() {}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn run(loader: susuki::prepared::PreparedLoader) {
+    app::web_prepared(&PACKS, "Lab", loader, &make);
 }

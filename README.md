@@ -74,11 +74,33 @@ node tools/serve-web.js                 # then open http://localhost:8080
 ```
 
 `node tools/build-lab.js` builds a test page, `lab.html`: a tab for every engine feature with a small live scene and a
-list of what to look for. `node tools/test-lab.js` then runs that page in a hidden Chrome or Edge and prints PASS or
-FAIL: every scene starts and draws, a real pointer (or a finger, with `--phone`) lands on the right pixel, and no frame
-pops while the camera turns and things fall. `--browser edge` and `--dpr 2` run it another way.
+list of what to look for. `node tools/test-lab.js` runs the page in a hidden Chrome or Edge. It checks every scene,
+pointer alignment, saved key bindings, language switching and motion as the camera turns and things fall.
+Try `--phone` for touch, `--browser edge` or `--dpr 2` for another display scale.
 
-The page needs a browser with WebGPU. Assets and levels travel in one pack file inside the build.
+The page needs WebGPU. Field, Rainstrike and the lab load prepared textures in compressed chunks.
+After building the site, run `node tools/test-lab.js --only releases` to check the two game builds.
+Aegean Rally keeps its own stage loader.
+
+## Build a desktop release
+
+```sh
+node tools/build-native.js field
+node tools/build-native.js lab
+```
+
+Copy the whole game folder under `out/native/`. The executable finds its matching `.susuki` folder
+at startup. During development, `cargo run --release --example field` still reads your source art.
+Both paths select exact palettes automatically. See [Smart builds](docs/smart-build.md) for the
+build format, comparison commands and how to add a game.
+
+Try the new features with `cargo run --release --example lab -- --scene NAME`.
+
+| Scene | What to try |
+| --- | --- |
+| [input](docs/input.md) | Hold Space across a context switch with C, use R to rebind, then Backspace to restore defaults. |
+| [language](docs/localization.md) | Press Enter to change a working menu between Turkish and English. |
+| [golden](docs/lighting.md) | Watch noon fade into golden hour and night. Press B to change the weather. |
 
 ## What is in the repository
 
@@ -252,8 +274,8 @@ example. Games decide when to save and how to restore; the field keeps only its 
   guards, Start starts again. Written without a pad to hand: untested.
 - **Browser (WebGPU).** `node tools/build-web.js` then `node tools/serve-web.js` and open
   http://localhost:8080. Setup once: `rustup target add wasm32-unknown-unknown` and `cargo install
-  wasm-bindgen-cli` at the wasm-bindgen version in Cargo.lock. Assets and levels travel in one pack
-  (`src/files.rs`). `?day=0&rain=1` after the address sets flags. Tested in Chrome and Edge; see "In a browser" above
+  wasm-bindgen-cli` at the wasm-bindgen version in Cargo.lock. The host prepares textures before packaging
+  (`src/prepared.rs`). `?day=0&rain=1` after the address sets flags. Tested in Chrome and Edge. See "In a browser" above
   for the test page.
 - **UI layer.** `src/ui.rs` draws rectangles, bars and text (a built-in 5 x 7 font) in the picture's own pixels, in
   one pass over the finished picture. It has icons, key caps, fades, `Ui::over` to put something over a thing in the
@@ -281,8 +303,8 @@ example. Games decide when to save and how to restore; the field keeps only its 
   and `Play::pass` draws with the game's own pipelines before the light or into the finished picture.
   `examples/hooks.rs` does all of it.
 - **Packs.** A game loads the shared `assets/` and then a folder of its own (`app::main_with`), exported with
-  `node tools/export.js --out DIR --over assets`. Lamplighter does. Slices and sprites are packed into the atlas with a
-  skyline packer: the shared atlas is 4096 x 1674 where it was 4096 x 2521.
+  `node tools/export.js --out DIR --over assets`. Lamplighter does. Susuki picks an exact palette per paint
+  variant, reuses identical indexed slices and keeps RGBA for art that needs it. Flat sprites have their own atlas.
 - **Touch.** A finger is the pointer with the left button held, so menus can be tapped. There are no on-screen
   controls for moving: that is a game's business.
 - **Object grid.** Still objects are kept in 96 px squares, so a frame looks only at the squares in view. The
@@ -334,7 +356,7 @@ example. Games decide when to save and how to restore; the field keeps only its 
 ## How it draws
 
 - **One quad per slice.** By default each ordinary slice in view is one instance in a single draw call. Slices are trimmed
-  to the rectangle their pixels cover and packed into one atlas.
+  to the rectangle their pixels cover and packed into a layered atlas. Sparse indexed slices also trim empty row margins.
 - **Projected ground shadows.** Set `scene.project_shadows = true` with `emit_with` and `set_extras` to project
   rigid, stationary stacks opposite the screen light. The GPU stamps each slice into a single mask before lighting.
   A fixed camera can reuse it while actors move. Changing the view, light direction or caster layers redraws it.
@@ -370,7 +392,7 @@ example. Games decide when to save and how to restore; the field keeps only its 
 - **Animation is data.** `tools/export.js` samples the skill's motion functions (`turn`, `move`, `lift`, `bob`) 120 times
   a second over the object's loop. Walk frames pick a sheet by time; blinking lamps are switched in the shader.
 
-## What was measured
+## Earlier measurements before smart builds
 
 On an RTX 5080 (Vulkan), release build, off-screen, 10,104 objects in the city. "Frame" is building the slice list on
 one CPU core, uploading it, and waiting for the GPU to finish.
@@ -451,8 +473,8 @@ feature, its limits and what changes for existing code.
   come one after another, and a bandit that has been staggered takes the next hits standing and swings through
   them. A stand-in player that never dodges dies in the yard; one that dashes away from every raised sword is
   never hit, so the balance for a person at the keys is a guess. They walk straight to their place with no
-  path-finding, there is one kind of bandit. There is no key rebinding, and the font has
-  only the letters from space to ~.
+  path-finding, there is one kind of bandit. The field still uses fixed controls and the original ASCII font.
+  The lab shows how a game can use remapping and additional glyphs.
 - Whatever stands in front of a fighter (a tree, the torii, the shrine, a lantern) is drawn with most of its pixels
   left out over the fighter's body, so they show through a dotted window; how that looks in motion has not been
   seen. A character directly behind another character is still hidden. The trodden hollow follows a fighter at

@@ -7,6 +7,10 @@
 //! everything else. A shape costs about one quad for each row of pixels it covers.
 
 use bytemuck::{Pod, Zeroable};
+use std::borrow::Cow;
+
+mod language;
+pub use language::{BitmapFont, Translations, TURKISH_GLYPHS};
 
 /// One rectangle or one letter.
 #[repr(C)]
@@ -113,6 +117,9 @@ pub struct View {
 #[derive(Default)]
 pub struct Ui {
     pub quads: Vec<UiQuad>,
+    /// Persistent across clears. Set before drawing text. Standalone loops
+    /// should also pass it to `Renderer::set_font` before submitting the quads.
+    pub font: BitmapFont,
     pub size: [f32; 2],
     /// How much of their own opacity the things drawn from now on have, 0 to 1. 1 at the start of a frame.
     pub alpha: f32,
@@ -132,6 +139,21 @@ pub const TURN: f32 = std::f32::consts::TAU;
 /// The width of a line of text, in px.
 pub fn width(text: &str, scale: f32) -> f32 {
     (text.chars().count() as f32 * ADVANCE - 1.0).max(0.0) * scale
+}
+
+/// Fit a translated label into a single line, truncating only at a character
+/// boundary. Reserve room for up to three dots if the full line does not fit.
+pub fn fit(text: &str, scale: f32, space: f32) -> Cow<'_, str> {
+    if scale <= 0.0 || space <= 0.0 {
+        return Cow::Borrowed("");
+    }
+    if width(text, scale) <= space {
+        return Cow::Borrowed(text);
+    }
+    let cells = ((space / scale + 1.0) / ADVANCE).floor() as usize;
+    let mut line: String = text.chars().take(cells.saturating_sub(3)).collect();
+    line.push_str(&"..."[..cells.min(3)]);
+    Cow::Owned(line)
 }
 
 /// The width of a `Ui::key`.
@@ -450,14 +472,13 @@ impl Ui {
         self.rect(x + 1.0, y + 1.0, ((w - 2.0) * part.clamp(0.0, 1.0)).ceil(), h - 2.0, fill);
     }
 
-    /// Text with its top left at x, y; `scale` whole picture px to a font px. A character the font does not have
-    /// is drawn as `?`. Returns the width.
+    /// Text with its top left at x, y. A missing character uses the selected
+    /// font's fallback (`?` by default). Returns the width.
     pub fn text(&mut self, x: f32, y: f32, scale: f32, colour: Colour, text: &str) -> f32 {
         let (x, y, colour) = (self.snap(x), self.snap(y), self.seen(colour));
         for (n, c) in text.chars().enumerate() {
-            let code = if (' '..='~').contains(&c) { c as u32 - 32 } else { '?' as u32 - 32 };
-            if code != 0 {
-                self.quads.push(UiQuad { rect: [x + n as f32 * ADVANCE * scale, y, 5.0 * scale, 7.0 * scale], uv: [code as f32 * 6.0, 0.0, 5.0, 7.0], colour });
+            if let Some(uv) = self.font.uv(c) {
+                self.quads.push(UiQuad { rect: [x + n as f32 * ADVANCE * scale, y, 5.0 * scale, 7.0 * scale], uv, colour });
             }
         }
         width(text, scale)
@@ -534,6 +555,9 @@ pub enum Did {
 pub struct Menu {
     pub heading: String,
     pub items: Vec<Item>,
+    /// Optional translations for the heading, item names and `On` / `Off`.
+    /// Changes affect both hit testing and drawing on the next step.
+    pub translations: Translations,
     pub chosen: usize,
     /// Seconds it has been there: it comes up out of nothing.
     age: f32,
@@ -550,7 +574,7 @@ const TRACK: f32 = MARKS * 4.0;
 
 impl Menu {
     pub fn new(heading: &str, items: Vec<Item>) -> Menu {
-        Menu { heading: heading.to_string(), items, chosen: 0, age: 0.0, glow: 0.0, grabbed: None }
+        Menu { heading: heading.to_string(), items, translations: Translations::default(), chosen: 0, age: 0.0, glow: 0.0, grabbed: None }
     }
 
     /// Lines of buttons only.
@@ -564,16 +588,28 @@ impl Menu {
         self.glow = n as f32;
     }
 
-    /// The name on a line.
+    /// The original name on a line. Stable across changes of language.
     pub fn name(&self, n: usize) -> &str {
         match &self.items[n] {
             Item::Button(s) | Item::Slider(s, _) | Item::Switch(s, _) => s,
         }
     }
 
+    /// The translated name on a line, before fitting it into the available space.
+    pub fn label(&self, n: usize) -> &str {
+        self.translations.get(self.name(n))
+    }
+
     /// The heading's scale: as large as the picture has room for.
     fn scale(&self, size: [f32; 2]) -> f32 {
-        if width(&self.heading, 3.0) < size[0] - 24.0 && size[1] >= 200.0 { 3.0 } else { 2.0 }
+        let heading = self.translations.get(&self.heading);
+        if width(heading, 3.0) < size[0] - 24.0 && size[1] >= 200.0 {
+            3.0
+        } else if width(heading, 2.0) <= size[0] - 8.0 {
+            2.0
+        } else {
+            1.0
+        }
     }
 
     /// Px from the top of the heading to the first line.
@@ -583,8 +619,18 @@ impl Menu {
 
     /// Where each line is: x, y, width, height.
     fn rows(&self, size: [f32; 2]) -> Vec<[f32; 4]> {
-        let wide = self.items.iter().any(|i| !matches!(i, Item::Button(_)));
-        let w = if wide { 226.0f32.min(size[0] - 8.0) } else { (0..self.items.len()).map(|n| width(self.name(n), 1.0)).fold(70.0, f32::max) + 50.0 };
+        let w = self.items.iter().enumerate().map(|(n, item)| {
+            let label = width(self.label(n), 1.0);
+            match item {
+                Item::Button(_) => label + 50.0,
+                Item::Slider(..) => (label + 16.0 + TRACK + 36.0).max(226.0),
+                Item::Switch(..) => {
+                    // Reserve both states so toggling never moves the row.
+                    let state = width(self.translations.get("On"), 1.0).max(width(self.translations.get("Off"), 1.0));
+                    (label + 16.0 + state + 38.0).max(226.0)
+                }
+            }
+        }).fold(120.0, f32::max).min((size[0] - 8.0).max(0.0));
         let tall = self.head(size) + self.items.len() as f32 * ROW;
         let top = ((size[1] - tall) * 0.5 - 4.0).max(4.0).floor() + self.head(size);
         (0..self.items.len()).map(|n| [((size[0] - w) * 0.5).floor(), top + n as f32 * ROW, w, ROW]).collect()
@@ -653,7 +699,9 @@ impl Menu {
         ui.alpha *= (self.age / 0.16).min(1.0);
         // it settles into place from a little below
         let drop = ((1.0 - self.age / 0.16).max(0.0).powi(2) * 6.0).round();
-        heading(ui, first[1] - self.head(ui.size) + drop, self.scale(ui.size), &self.heading);
+        let scale = self.scale(ui.size);
+        let title = fit(self.translations.get(&self.heading), scale, ui.size[0] - 8.0);
+        heading(ui, first[1] - self.head(ui.size) + drop, scale, &title);
 
         // the light behind the chosen line, brightest in the middle
         let (y, half) = (first[1] + (self.glow * ROW).round() + drop, (first[2] * 0.5).floor());
@@ -665,11 +713,12 @@ impl Menu {
         for (n, (r, item)) in rows.iter().zip(&self.items).enumerate() {
             let colour = if n == self.chosen { [255, 226, 150, 255] } else { [206, 202, 190, 255] };
             let (left, y) = (r[0] + 10.0, r[1] + 3.0 + drop);
+            let name = self.label(n);
             match item {
-                Item::Button(name) => ui.centred(y, 1.0, colour, name),
-                Item::Slider(name, v) => {
-                    ui.label(left, y, 1.0, colour, name);
+                Item::Button(_) => ui.centred(y, 1.0, colour, &fit(name, 1.0, r[2] - 8.0)),
+                Item::Slider(_, v) => {
                     let from = Menu::track(r);
+                    ui.label(left, y, 1.0, colour, &fit(name, 1.0, from - left - 6.0));
                     ui.rect(from - 2.0, y - 1.0, TRACK + 3.0, 9.0, [12, 12, 18, 200]);
                     for m in 0..MARKS as usize {
                         let on = (m as f32) < (v * MARKS).round();
@@ -678,13 +727,14 @@ impl Menu {
                     let part = format!("{:.0}", v * 100.0);
                     ui.label(r[0] + r[2] - 10.0 - width(&part, 1.0), y, 1.0, colour, &part);
                 }
-                Item::Switch(name, on) => {
-                    ui.label(left, y, 1.0, colour, name);
+                Item::Switch(_, on) => {
                     let x = r[0] + r[2] - 32.0;
+                    let word = fit(self.translations.get(if *on { "On" } else { "Off" }), 1.0, (x - left - 6.0) * 0.5);
+                    let word_x = x - 6.0 - width(&word, 1.0);
+                    ui.label(left, y, 1.0, colour, &fit(name, 1.0, word_x - left - 6.0));
                     ui.rect(x, y - 1.0, 22.0, 9.0, if *on { [112, 88, 44, 255] } else { [40, 38, 44, 255] });
                     ui.rect(if *on { x + 12.0 } else { x + 1.0 }, y, 9.0, 7.0, if *on { GOLD } else { [120, 116, 110, 255] });
-                    let word = if *on { "On" } else { "Off" };
-                    ui.label(x - 6.0 - width(word, 1.0), y, 1.0, colour, word);
+                    ui.label(word_x, y, 1.0, colour, &word);
                 }
             }
         }

@@ -1,19 +1,21 @@
 [package]
 name = "susuki"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 description = "Susuki: an agent-friendly game engine for pixel-art games, running on WebGPU"
 license = "MIT"
 
 [dependencies]
 wgpu = "31"
-winit = "0.30"
+winit = { version = "0.30", features = ["serde"] }
 pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-gilrs = "0.11.2"
+gilrs = { version = "0.11.2", features = ["serde-serialize"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+crc32fast = "1"
 web-time = "1"
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3", "vorbis", "flac", "wav"] }
 

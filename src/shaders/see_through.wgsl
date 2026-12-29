@@ -38,7 +38,7 @@ fn st_under(p: vec2<i32>, under: vec3<f32>, me: vec2<u32>) -> vec3<f32> {
   // its shadow, as much lighter than a solid thing's as the object is see-through. Where a solid thing's shadow lies
   // already the ground gets no darker.
   if ((i.g & SHADOW) != 0u && (me.g & SHADOW) == 0u) {
-    return under * (1.0 - textureLoad(st_colour_tex, p, 0).a * 120.0 / 255.0);
+    return under * (vec3<f32>(1.0) - textureLoad(st_colour_tex, p, 0).a * g.shadow.yzw / 255.0);
   }
   return under;
 }

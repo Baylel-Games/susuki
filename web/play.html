@@ -68,16 +68,23 @@
         if (done) break;
         parts.push(value);
         got += value.length;
-        if (total) document.getElementById("fill").style.width = Math.min(100, (got / total) * 100) + "%";
+        if (total) document.getElementById("fill").style.width = Math.min(1, got / total) * (game === "field" ? 50 : 100) + "%";
       }
       const bytes = new Uint8Array(got);
       let at = 0;
       for (const part of parts) { bytes.set(part, at); at += part.length; }
       document.getElementById("what").textContent = "Starting";
-      const { default: init, run } = await import("./pkg/" + game + ".js");
+      const { default: init, run, PreparedLoader } = await import("./pkg/" + game + ".js");
       addEventListener("click", () => canvas.focus());
       try {
         await init({ module_or_path: bytes });
+        if (game === "field") {
+          document.getElementById("what").textContent = "Loading textures";
+          const { loadPrepared } = await import("./prepared.js");
+          run(await loadPrepared("./pkg/field.art.json", PreparedLoader, f => {
+            document.getElementById("fill").style.width = (50 + 50 * f) + "%";
+          }));
+        }
       } catch (e) {
         // the window library leaves its start by throwing on purpose; anything else is a real error
         if (!String(e).includes("Using exceptions for control flow")) throw e;

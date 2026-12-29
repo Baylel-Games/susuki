@@ -52,6 +52,10 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
 | --- | --- |
 | `src/` | The engine, a library. `src/lib.rs` lists the modules. It knows no game: game rules do not go here |
 | `src/app.rs` | The `Play` trait a game implements, `Setup`, the flags, the window and `--bench` |
+| [Smart builds](docs/smart-build.md) | Host baker, prepared textures, automatic palettes and the native and WebGPU release loaders |
+| [Input](docs/input.md) | `Play::input`, physical controls, contexts, per-player remapping and saved bindings |
+| [Localisation](docs/localization.md) | Translations, dynamic menu labels, extra bitmap glyphs and measuring text |
+| [Lighting](docs/lighting.md) | Ambient light, colour grade, shadow tint and blending presets on the day cycle |
 | `src/shaders/` | WGSL. `slices` draws objects, `light` does light, ground and shadows |
 | `examples/field/` | Starter game: a fight in a windy field. Runs from a fresh clone |
 | `examples/lamplighter/` | Starter game without fighting, under 900 lines: walk, light lanterns, a timer, title, pause, won and lost screens, objects of its own |
@@ -116,8 +120,8 @@ New objects are drawn in a page like `art/field-objects.html`:
    [sprite-stack-object skill](https://github.com/andthattoo/sprite-stack-object-skill) helps, but is not needed.
 2. Export only your own pages into a folder of your own, over the shared pack:
    `node tools/export.js --out examples/NAME/assets --over assets examples/NAME/art.html`
-3. Start the game with `app::main_with(&["assets", "examples/NAME/assets"], ...)` instead of `app::main` (and
-   `app::web_with` instead of `app::web`). The shared objects keep their indices and the game's own come after them.
+3. Use `app::main_with(&["assets", "examples/NAME/assets"], ...)` and pass the same folders to
+   `app::web_prepared` in the browser. The shared objects keep their indices and the game's own come after them.
    An id may be in one pack only; to draw your object in place of a shared one, export it with `--replace ID`.
    `--assets DIR` replaces the last folder only. (`app::main_in` with one folder still works: then the exporter must be
    given every page the game uses, because it rewrites `objects.json` with only the pages it is given.)
@@ -265,7 +269,8 @@ Only voxels inside the selection change, whatever the code does: the page enforc
 - `Ui::disc`, `ring`, `arc`, `pie`, `line`, `slant` and `slant_bar`: angles are radians, 0 straight up, clockwise.
 - With `Play::hud_scale` returning `Some(k)`, `Ui::size` is the window size divided by k: give a whole number, such as
   `(window[1] / 360.0).floor().max(1.0)`. `--bench --shot` shows such a HUD; `--video` and a window's `--shot` leave it out.
-- Where a slice sits in the atlas changes whenever the assets do: never store atlas coordinates.
+- Read local pixels with `Assets::slice_pixel`. Keep slice coordinates intact for the shader, including palette bits.
+  Store object IDs for later use. Atlas coordinates change when assets change.
 - Starting again keeps the old scene's time of day, weather and dither. If they are part of the game, set `Scene::day` every
   frame in `update` and leave `day_secs` at 0.
 - Trees hide what stands up to about 190 px behind them at the field's tilt. Keep what must be seen clear, and add the player to
@@ -294,7 +299,10 @@ before the full site build. Build both the games and the lab before publishing `
 ```
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version VERSION    # the wasm-bindgen version in Cargo.lock
-node tools/build-web.js                             # builds the games into web/; add a new one to the list in this file
+node tools/build-native.js field                    # desktop release in out/native/field with prepared textures
+node tools/build-web.js                             # build the games into web/
+node tools/test-lab.js --only releases               # check the prepared Field and Rainstrike releases in Chrome
+node --test tools/test-smart-build.js                # verify packaging and rebuilds without a browser
 node tools/serve-web.js                             # then open http://localhost:8080
 node tools/build-lab.js                             # the test page: then open http://localhost:8080/lab.html
 node tools/test-lab.js                              # runs the test page in a hidden Chrome: PASS/FAIL, exit code 1 on a failure
