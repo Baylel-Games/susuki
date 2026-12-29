@@ -17,7 +17,7 @@ def arguments(argv):
         ("generate", "TinyAudio-MF sound effects (optional CPU model)"),
         ("speak", "Pocket TTS English dialogue (optional CPU model)"),
         ("process", "edit a WAV, preserving the original"),
-        ("mix", "render a JSON recipe or the built-in laser preset"),
+        ("mix", "build layers inline or render an existing recipe"),
         ("pack", "bundle named WAVs into one indexed game bank"),
         ("demo", "build the field showcase bank without models"),
     ]:
@@ -30,13 +30,24 @@ def arguments(argv):
             cmd.add_argument("--model-dir", type=Path, help="local cpu/standard folder")
         if name == "speak":
             cmd.add_argument("--voice", default="alba", help="built-in Pocket TTS voice")
-        if name in ("process", "mix"):
+        if name == "process":
             cmd.add_argument("input", type=Path)
         if name == "mix":
+            cmd.add_argument("input", type=Path, nargs="?", help="optional JSON file, - for stdin or built-in name")
+            cmd.add_argument("--layer", action="append", nargs="+", default=[], metavar="TOKEN",
+                             help="NAME SOURCE [options] [effects], repeatable. Sources: noise, sine, fm, engine, "
+                                  "wav PATH, tiny PROMPT, speech TEXT. Example: --layer hit sine hz=185:43 ms=240 db=-3")
+            cmd.add_argument("--marker", action="append", default=[], metavar="NAME=MS",
+                             help="mark a cue boundary and use at=NAME or at=NAME+MS on layers")
+            cmd.add_argument("--duration", action="append", default=[], metavar="NAME=MS",
+                             help="change the span from this marker to the next")
+            cmd.add_argument("--save", type=Path, help="save a reusable JSON recipe")
+            cmd.add_argument("--cache", type=Path, default=Path("out/foley-cache"),
+                             help="local dry takes for tiny and speech layers")
             cmd.add_argument("--describe", action="store_true", help="list layers and markers without rendering")
             cmd.add_argument("--gain", action="append", default=[], metavar="NAME=DB",
                              help="change a layer by this many dB (repeatable)")
-            cmd.add_argument("--charge-ms", type=float, help="laser windup in ms (400 to 6000)")
+            cmd.add_argument("--charge-ms", type=float, help="shorthand for --duration charge=MS (400 to 6000)")
             cmd.add_argument("--bank", type=Path, help="directly pack named marker sections into this file")
             cmd.add_argument("--solo", action="append", default=[], help="include this layer (repeatable)")
             cmd.add_argument("--mute", action="append", default=[], help="skip this layer (repeatable)")
@@ -54,13 +65,60 @@ def arguments(argv):
     return parser.parse_args(argv)
 
 
+def mix(args):
+    source, recipe, layers = recipes.load(args)
+    root = source.parent if source else Path(".")
+    if args.describe:
+        yield recipes.describe(recipe, layers)
+        return
+    if not (args.out or args.bank or args.save):
+        raise ValueError("Provide -o for a mixdown, --bank for a game bank or --save for a recipe")
+    inputs = [root/layer["file"] for layer in layers.values() if "file" in layer]
+    if source:
+        inputs.append(source)
+    if args.save:
+        if args.save.suffix != ".json" or args.save.resolve() in {p.resolve() for p in inputs}:
+            raise ValueError("--save needs a separate .json destination")
+        if args.save.exists() and not args.force:
+            raise FileExistsError(f"{args.save} exists. Pick a different name or pass --force")
+        inputs.append(args.save)
+    if args.out or args.bank:
+        import assets
+        import dsp
+        import sources
+        for path in (args.out, args.bank):
+            if path:
+                assets.preflight(path, args.force, inputs)
+                inputs.extend([path, assets.index_path(path)])
+        stems = {} if args.out or args.stems or args.split else None
+        cache = sources.LayerCache(args.cache)
+        audio = assets.render(recipe, root, solo=args.solo, mute=args.mute, stems=stems, cache=cache)
+        markers = recipe.get("markers")
+        if args.bank:
+            cuts = assets.sections(markers, len(audio))
+            bank, index = assets.pack((name, audio[start:end]) for name, (start, end) in cuts.items())
+        if args.stems or args.split:
+            assets.export_parts(audio, stems, markers, stem_dir=args.stems, split_dir=args.split,
+                                force=args.force, inputs=inputs)
+        usage = {"cache_hits": cache.hits, "generated": cache.renders}
+        if args.bank:
+            # Keep layer details and prompts out of the shipped index.
+            yield {**assets.save(args.bank, bank, index, args.quality), **usage}
+        if args.out:
+            info = {"input": str(source) if source else None, "recipe": recipe,
+                    "solo": args.solo, "mute": args.mute,
+                    "tracks": {name: {"start_frame": start, **dsp.stats(x)}
+                               for name, (start, x) in stems.items()}}
+            yield {**assets.save(args.out, audio, info, args.quality), **usage}
+    if args.save:
+        recipes.save(args.save, recipe, root, args.force)
+        yield {"recipe_path": str(args.save), "layers": len(layers)}
+
+
 def run(args):
     if args.action == "mix":
-        if args.describe:
-            yield recipes.describe(args)
-            return
-        if not (args.out or args.bank):
-            raise ValueError("Provide -o for a mixdown, --bank for a game bank, or both")
+        yield from mix(args)
+        return
     try:
         import assets
         import dsp
@@ -99,42 +157,9 @@ def run(args):
         assets.preflight(path, args.force, showcase.samples())
         audio, info = assets.pack(showcase.sounds())
     else:
-        if args.action == "mix":
-            source, recipe, _ = recipes.load(args)
-        else:
-            source = args.input
-            recipe = {"layers": [{"file": source.name}]}
-        root = source.parent
-        inputs = [root/layer["file"] for layer in recipe["layers"]
-                  if isinstance(layer, dict) and "file" in layer]
-        inputs.append(source)
-        if path:
-            assets.preflight(path, args.force, inputs)
-            inputs.extend([path, assets.index_path(path)])
-        info = {"input": str(args.input), "recipe": recipe, "fx": args.fx}
-        if args.action == "mix":
-            if args.bank:
-                assets.preflight(args.bank, args.force, inputs)
-                inputs.extend([args.bank, assets.index_path(args.bank)])
-            stems = {}
-            mix = assets.render(recipe, root, solo=args.solo, mute=args.mute, stems=stems)
-            audio = dsp.apply(mix, args.fx)
-            info.update(solo=args.solo, mute=args.mute)
-            info["tracks"] = {name: {"start_frame": start, **dsp.stats(x)}
-                              for name, (start, x) in stems.items()}
-            markers = recipe.get("markers")
-            if args.bank:
-                cuts = assets.sections(markers, len(audio))
-                bank, index = assets.pack((name, audio[start:end]) for name, (start, end) in cuts.items())
-            assets.export_parts(audio, stems, markers,
-                                stem_dir=args.stems, split_dir=args.split,
-                                force=args.force, inputs=inputs)
-            if args.bank:
-                yield assets.save(args.bank, bank, index, args.quality)
-                if not path:
-                    return
-        else:
-            audio = dsp.apply(assets.render(recipe, root), args.fx)
+        assets.preflight(path, args.force, [args.input])
+        audio = dsp.apply(dsp.read(args.input), args.fx)
+        info = {"input": str(args.input), "fx": args.fx}
     yield assets.save(path, audio, info, args.quality)
 
 

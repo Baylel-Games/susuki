@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 
@@ -10,45 +9,26 @@ import numpy as np
 from scipy.io import wavfile
 
 import dsp
+import recipes
 
 
-def valid_names(names):
-    """Layer names double as portable filenames, including on case-insensitive systems."""
-    seen = set()
-    for name in names:
-        if (not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}", name)
-                or re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", name, re.I)):
-            raise ValueError(f"Invalid track name {name!r}. Use letters, numbers, - or _")
-        if name.lower() in seen:
-            raise ValueError(f"Duplicate track name {name}")
-        seen.add(name.lower())
-
-
-def render(recipe, root=Path("."), *, solo=(), mute=(), stems=None):
-    if not isinstance(recipe, dict) or set(recipe) - {"layers", "fx", "markers"}:
-        raise ValueError("A recipe contains layers, optional fx and optional markers")
-    layers = recipe.get("layers")
-    if not isinstance(layers, list) or not layers:
-        raise ValueError("Expected at least one layer")
-    tracks = []
-    for i, layer in enumerate(layers):
-        keys = {"name", "file", "synth", "at", "fx", "gain_db", "envelope"}
-        if (not isinstance(layer, dict) or set(layer) - keys
-                or ("file" in layer) == ("synth" in layer)):
-            raise ValueError(f"Layer {i+1} needs file or synth with optional name, at, fx, gain_db, envelope")
-        tracks.append((layer.get("name", f"layer-{i+1:02}"), layer))
-    names = [name for name, _ in tracks]
-    valid_names(names)
+def render(recipe, root=Path("."), *, solo=(), mute=(), stems=None, cache=None):
+    tracks = recipes.tracks(recipe)
+    names = list(tracks)
     unknown = (set(solo) | set(mute)) - set(names)
     if unknown:
         raise ValueError(f"Unknown layers: {sorted(unknown)}. Choose from {names}")
     out = np.zeros(0)
-    for name, layer in tracks:
+    for name, layer in tracks.items():
         if (solo and name not in solo) or name in mute:
             continue
         try:
             if "file" in layer:
                 x = dsp.read(root / layer["file"])
+            elif "generate" in layer:
+                if cache is None:
+                    raise ValueError("Supply a layer cache to enable generated sources")
+                x = cache.get(**layer["generate"])
             else:
                 x = dsp.synth(**layer["synth"])
             x = dsp.apply(x, layer.get("fx", []))
@@ -74,7 +54,7 @@ def sections(markers, length):
     """Named starts on the final timeline, with no gaps or duplicate boundary samples."""
     if not isinstance(markers, dict) or not markers:
         raise ValueError("Set markers in the recipe to split this mix")
-    valid_names(markers)
+    recipes.valid_names(markers)
     starts = sorted((dsp.frames(ms), name) for name, ms in markers.items())
     ends = [at for at, _ in starts[1:]] + [length]
     if starts[0][0] != 0 or any(at >= end for (at, _), end in zip(starts, ends)):

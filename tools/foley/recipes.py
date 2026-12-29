@@ -1,67 +1,237 @@
-"""Resolve preset shorthand and edits before loading any audio or model code."""
+"""Compile agent commands and JSON into the same editable mix. No model or DSP imports."""
+import copy
 import json
-import math
+import os
 from pathlib import Path
+import re
+import sys
+import zlib
 
 
-def charge_time(recipe, duration):
-    """Retune only the laser's windup. Nothing stretches the release or its transients."""
-    if not 400 <= duration <= 6000:
-        raise ValueError("--charge-ms must be between 400 and 6000")
-    original = recipe["markers"]["blast"]
-    recipe["markers"]["blast"] = duration
-    ratio = duration / original
+def valid_names(names):
+    """Layer names double as portable filenames, including on case-insensitive systems."""
+    seen = set()
+    for name in names:
+        if (not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}", name)
+                or re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", name, re.I)):
+            raise ValueError(f"Invalid track name {name!r}. Use letters, numbers, - or _")
+        if name.lower() in seen:
+            raise ValueError(f"Duplicate track name {name}")
+        seen.add(name.lower())
+
+
+def tracks(recipe):
+    if not isinstance(recipe, dict) or set(recipe) - {"layers", "fx", "markers"}:
+        raise ValueError("A recipe contains layers, optional fx and optional markers")
+    layers = recipe.get("layers")
+    if not isinstance(layers, list) or not layers:
+        raise ValueError("Supply a recipe or at least one --layer NAME SOURCE")
+    result = []
+    for i, layer in enumerate(layers):
+        keys = {"name", "file", "synth", "generate", "at", "fx", "gain_db", "envelope"}
+        if (not isinstance(layer, dict) or set(layer) - keys
+                or len({"file", "synth", "generate"} & set(layer)) != 1):
+            raise ValueError(f"Layer {i+1} needs exactly one source: file, synth or generate")
+        if not isinstance(layer.get("fx", []), list) or not all(isinstance(s, str) for s in layer.get("fx", [])):
+            raise ValueError(f"Layer {i+1} fx must be a list")
+        if "file" not in layer:
+            spec = layer.get("synth", layer.get("generate"))
+            if not isinstance(spec, dict) or "kind" not in spec:
+                raise ValueError(f"Layer {i+1} needs a source kind")
+        result.append((layer.get("name", f"layer-{i+1:02}"), layer))
+    valid_names(name for name, _ in result)
+    return dict(result)
+
+
+def number(value, low, high):
+    n = float(value)
+    if not low <= n <= high:
+        raise ValueError(f"Expected {low}..{high}, got {value!r}")
+    return n
+
+
+def pairs(specs):
+    for spec in specs:
+        name, sep, value = spec.partition("=")
+        if not (name and sep and value):
+            raise ValueError(f"Expected NAME=VALUE, got {spec!r}")
+        yield name, value
+
+
+def inline(words, root):
+    """--layer NAME SOURCE [source argument] [key=value ...] [effects ...]."""
+    if len(words) < 2:
+        raise ValueError("--layer needs a name and a source")
+    name, kind, *tokens = words
+    layer = {"name": name}
+    synth = kind in ("noise", "sine", "fm", "engine")
+    if not synth and kind not in ("wav", "tiny", "speech"):
+        raise ValueError(f"{name}: choose noise, sine, fm, engine, wav, tiny or speech")
+    if not synth:
+        if not tokens or not tokens[0].strip():
+            raise ValueError(f"{name}: supply a WAV path or quoted prompt")
+        source = tokens.pop(0)
+    opts, fx = {}, []
+    for token in tokens:
+        key, sep, value = token.partition("=")
+        if key in {"db", "ms", "at", "hz", "ratio", "index", "end_index", "seed", "voice"}:
+            if key in opts or not sep or not value:
+                raise ValueError(f"{name}: expected one {key}=VALUE")
+            opts[key] = value
+        else:
+            fx.append(token)
+    if "at" in opts:
+        layer["at"] = opts.pop("at")
+    if "db" in opts:
+        layer["gain_db"] = number(opts.pop("db"), -150, 60)
+    if synth:
+        ms = number(opts.pop("ms", 250), .1, 60000)
+        data = {"kind": kind, "ms": ms}
+        if kind != "noise" and "hz" in opts:
+            start, _, end = opts.pop("hz").partition(":")
+            data["start_hz"] = number(start, 1, 21000)
+            if end:
+                data["end_hz"] = number(end, 1, 21000)
+        if kind == "fm":
+            for key in ("ratio", "index", "end_index"):
+                if key in opts:
+                    data[key] = float(opts.pop(key))
+        if kind in ("noise", "engine"):
+            data["seed"] = int(opts.pop("seed", zlib.crc32(name.encode())))
+        layer["synth"] = data
+        if not any(f == "fade" or f.startswith("fade=") for f in fx):
+            fx.insert(0, f"fade={min(1, ms*.1):g},{ms*.8:g}")
+    else:
+        if kind == "wav":
+            layer["file"] = os.path.relpath(Path(source).resolve(), root)
+        else:
+            data = {"kind": kind, "text": source, "seed": int(opts.pop("seed", 7))}
+            if kind == "speech":
+                data["voice"] = opts.pop("voice", "alba")
+            layer["generate"] = data
+            if not any(f.split("=")[0] in ("cut", "trim", "isolate") for f in fx):
+                fx.insert(0, "trim=-35,3")
+        if "ms" in opts:
+            ms = number(opts.pop("ms"), .1, 60000)
+            fx.extend([f"cut=0,{ms}", f"fade=0,{min(15, ms*.25)}"])
+    if opts:
+        raise ValueError(f"{name}: unsupported {kind} controls {list(opts)}")
+    layer["fx"] = fx
+    return layer
+
+
+def retime(recipe, section, duration):
+    """Scale a bounded section. Subsequent cues move intact, preserving their offsets."""
+    markers = recipe.get("markers", {})
+    ordered = sorted(markers, key=markers.get)
+    if section not in ordered[:-1]:
+        raise ValueError(f"Duration needs a section with a following marker. Choose from {ordered[:-1]}")
+    start = markers[section]
+    stop = markers[ordered[ordered.index(section)+1]]
+    delta = duration - (stop-start)
+    ratio = duration / (stop-start)
+    for name in ordered:
+        if markers[name] >= stop:
+            markers[name] += delta
     for layer in recipe["layers"]:
         at = layer.get("at", 0)
-        if at >= original:
-            layer["at"] = duration + (at-original)
-            continue
-        layer["at"] = at*ratio
-        layer["synth"]["ms"] *= ratio
-        if "envelope" in layer:
-            layer["envelope"] = [[ms*ratio, db] for ms, db in layer["envelope"]]
-        for i, fx in enumerate(layer.get("fx", [])):
-            if fx.startswith("fade="):
-                a, b = map(float, fx[5:].split(","))
-                layer["fx"][i] = f"fade={a*ratio},{b*ratio}"
-        # The switch has a fixed room tail. Keep it clear of the launch at short settings.
-        if layer["name"] == "ignition" and duration < 650:
-            layer["fx"].extend([f"cut=0,{duration*.9}", "fade=0,30"])
+        if at >= stop:
+            layer["at"] = at+delta
+        elif at >= start:
+            layer["at"] = start + (at-start)*ratio
+            if "synth" not in layer:
+                continue
+            layer["synth"]["ms"] *= ratio
+            if "envelope" in layer:
+                layer["envelope"] = [[ms*ratio, db] for ms, db in layer["envelope"]]
+            for i, fx in enumerate(layer.get("fx", [])):
+                if fx.startswith("fade="):
+                    values = (float(v)*ratio for v in fx[5:].split(","))
+                    layer["fx"][i] = "fade="+",".join(map(str, values))
+            # Echo and room tails use real time. Leave a clean edge for the next event.
+            if ratio < 1 and any(f.split("=")[0] in ("delay", "reverb") for f in layer.get("fx", [])):
+                remaining = start+duration-layer["at"]
+                layer["fx"].extend([f"cut=0,{remaining}", f"fade=0,{min(30,remaining/4)}"])
+
+
+def timeline(markers):
+    if not isinstance(markers, dict) or not markers:
+        raise ValueError("Provide at least one marker")
+    valid_names(markers)
+    positions = sorted(round(number(t, 0, 60000)*44.1) for t in markers.values())
+    if positions[0] != 0 or len(set(positions)) != len(positions):
+        raise ValueError("Markers must have unique frame positions starting at zero")
 
 
 def load(args):
-    laser = args.input == Path("laser")
-    path = Path(__file__).with_name("laser.json") if laser else args.input
-    recipe = json.loads(path.read_text(encoding="utf-8"))
+    source = args.input
+    if source is None:
+        recipe = {"layers": [], "fx": ["peak=-2"]}
+    elif str(source) == "-":
+        source = None
+        recipe = json.load(sys.stdin)
+    else:
+        if source.parent == Path(".") and not source.suffix and not source.exists():
+            source = Path(__file__).with_name(source.name+".json")
+        recipe = json.loads(source.read_text(encoding="utf-8"))
+    root = source.parent if source else Path(".")
     if not isinstance(recipe, dict) or not isinstance(recipe.get("layers"), list):
         raise ValueError("A mix needs a layers array")
-    by_name = {}
-    for i, layer in enumerate(recipe["layers"]):
-        if not isinstance(layer, dict):
-            raise ValueError(f"Expected an object for layer {i+1}")
-        name = layer.get("name", f"layer-{i+1:02}")
-        if name in by_name:
-            raise ValueError(f"Duplicate layer {name}")
-        by_name[name] = layer
+    recipe["layers"].extend(inline(words, root) for words in args.layer)
+    by_name = tracks(recipe)
+    for name, value in pairs(args.marker):
+        marks = recipe.setdefault("markers", {})
+        if name in marks:
+            raise ValueError(f"Duplicate marker {name}")
+        marks[name] = number(value, 0, 60000)
+    if args.bank and "markers" not in recipe:
+        recipe["markers"] = {args.bank.stem: 0}
+    marks = recipe.get("markers", {})
+    if "markers" in recipe:
+        timeline(marks)
+    for layer in by_name.values():
+        at = layer.get("at", 0)
+        if isinstance(at, str):
+            anchor, _, offset = at.partition("+")
+            if anchor in marks:
+                at = marks[anchor] + float(offset or 0)
+            else:
+                try:
+                    at = float(at)
+                except ValueError:
+                    raise ValueError(f"Unknown position {at!r}. Choose a time or marker {list(marks)}") from None
+        if at or "at" in layer:
+            layer["at"] = number(at, 0, 60000)
     if args.charge_ms is not None:
-        if not laser:
-            raise ValueError("--charge-ms requires the built-in laser preset")
-        charge_time(recipe, args.charge_ms)
-    for spec in args.gain:
-        name, sep, level = spec.partition("=")
-        if not sep or name not in by_name:
-            raise ValueError(f"Use --gain NAME=DB. Choose from {list(by_name)}")
+        retime(recipe, "charge", number(args.charge_ms, 400, 6000))
+    for name, value in pairs(args.duration):
+        retime(recipe, name, number(value, 1, 60000))
+    if args.duration or args.charge_ms is not None:
+        timeline(marks)
+    for name, value in pairs(args.gain):
+        if name not in by_name:
+            raise ValueError(f"Unknown layer {name}. Choose from {list(by_name)}")
         layer = by_name[name]
-        value = layer.get("gain_db", 0) + float(level)
-        if not math.isfinite(value) or not -150 <= value <= 60:
-            raise ValueError(f"Invalid resulting gain for {name}")
-        layer["gain_db"] = value
-    return path, recipe, by_name
+        layer["gain_db"] = number(layer.get("gain_db", 0) + float(value), -150, 60)
+    if args.fx:
+        recipe.setdefault("fx", []).extend(args.fx)
+    return source, recipe, by_name
 
 
-def describe(args):
-    _, recipe, tracks = load(args)
+def describe(recipe, layers):
     return {"markers_ms": recipe.get("markers", {}), "layers": {
         name: {"at_ms": layer.get("at", 0), "gain_db": layer.get("gain_db", 0),
-               "source": layer.get("file") or layer.get("synth", {}).get("kind")}
-        for name, layer in tracks.items()}}
+               "source": layer.get("file") or layer.get("synth", layer.get("generate", {})).get("kind")}
+        for name, layer in layers.items()}}
+
+
+def save(path, recipe, root, force):
+    """Keep local WAV references valid when a mix is saved into another folder."""
+    saved = copy.deepcopy(recipe)
+    for layer in saved["layers"]:
+        if "file" in layer:
+            layer["file"] = Path(os.path.relpath((root/layer["file"]).resolve(), path.parent)).as_posix()
+    data = json.dumps(saved, indent=2, allow_nan=False)+"\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w" if force else "x", encoding="utf-8") as file:
+        file.write(data)

@@ -14,6 +14,7 @@ from scipy.io import wavfile
 
 import assets
 import dsp
+import recipes
 import showcase
 
 
@@ -164,7 +165,7 @@ class Foley(unittest.TestCase):
     def test_invalid_names_offsets_and_envelopes(self):
         for names in [["../outside"], ["a", "A"], ["CON"], ["a/b"]]:
             with self.assertRaises(ValueError):
-                assets.valid_names(names)
+                recipes.valid_names(names)
         for markers in [{}, {"a": 1}, {"a": 0, "b": .001}, {"a": 0, "b": 10}]:
             with self.assertRaises(ValueError):
                 assets.sections(markers, 441)

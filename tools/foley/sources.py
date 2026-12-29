@@ -1,10 +1,14 @@
 """Optional, development-only sound generators. Import model runtimes on demand."""
+import hashlib
 import json
+import os
+import tempfile
 from pathlib import Path
 
 import numpy as np
 
 
+POCKET_LANGUAGE = "english_7m_2026-10"
 TINY_REPO = "junxiliu/TinyAudio"
 TINY_REVISION = "28e4c990d18044131e77e8528d5d79c3e7714891"
 
@@ -76,7 +80,7 @@ class Pocket:
             from importlib.metadata import version
         except ImportError as exc:
             raise RuntimeError("Install pocket-tts>=4.0.1,<5 for speak") from exc
-        language = "english_7m_2026-10"
+        language = POCKET_LANGUAGE
         self.info = {"model": language, "voice": voice, "pocket_tts": version("pocket-tts")}
         self.torch = torch
         self.model = TTSModel.load_model(language=language)
@@ -86,3 +90,40 @@ class Pocket:
         self.torch.manual_seed(seed)
         audio = self.model.generate_audio(self.voice, text)
         return self.model.sample_rate, audio.cpu().numpy().reshape(-1)
+
+
+class LayerCache:
+    """Reuse dry takes across edits. A cache hit needs neither model packages nor network."""
+
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.models = {}
+        self.hits = 0
+        self.renders = 0
+
+    def get(self, kind, text, seed=7, voice=None):
+        import dsp
+        from scipy.io import wavfile
+
+        if kind not in ("tiny", "speech") or not text.strip() or not 0 <= seed < 2**63:
+            raise ValueError("Expected tiny or speech, non-empty text and a nonnegative seed")
+        if kind == "tiny" and voice is not None:
+            raise ValueError("Only speech has a voice")
+        if kind == "speech":
+            voice = voice or "alba"
+        model_id = TINY_REVISION if kind == "tiny" else POCKET_LANGUAGE
+        key = json.dumps([1, model_id, text, seed, voice], allow_nan=False).encode()
+        target = self.directory / (hashlib.sha256(key).hexdigest()+".wav")
+        if target.is_file():
+            self.hits += 1
+            return dsp.read(target)
+        if (kind, voice) not in self.models:
+            self.models[kind, voice] = TinyAudio() if kind == "tiny" else Pocket(voice)
+        rate, samples = self.models[kind, voice].render(text, seed)
+        dry = dsp.mono(rate, samples).astype(np.float32)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self.directory) as tmp:
+            wavfile.write(Path(tmp)/target.name, dsp.RATE, dry)
+            os.replace(Path(tmp)/target.name, target)
+        self.renders += 1
+        return dry.astype(np.float64)
