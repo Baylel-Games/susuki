@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -11,28 +12,105 @@ from scipy.io import wavfile
 import dsp
 
 
-def render(recipe, root=Path(".")):
-    if not isinstance(recipe, dict) or set(recipe) - {"layers", "fx"}:
-        raise ValueError("A recipe contains layers and optional fx")
+def valid_names(names):
+    """Layer names double as portable filenames, including on case-insensitive systems."""
+    seen = set()
+    for name in names:
+        if (not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}", name)
+                or re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", name, re.I)):
+            raise ValueError(f"Invalid track name {name!r}. Use letters, numbers, - or _")
+        if name.lower() in seen:
+            raise ValueError(f"Duplicate track name {name}")
+        seen.add(name.lower())
+
+
+def render(recipe, root=Path("."), *, solo=(), mute=(), stems=None):
+    if not isinstance(recipe, dict) or set(recipe) - {"layers", "fx", "markers"}:
+        raise ValueError("A recipe contains layers, optional fx and optional markers")
     layers = recipe.get("layers")
     if not isinstance(layers, list) or not layers:
         raise ValueError("Expected at least one layer")
-    out = np.zeros(0)
-    for layer in layers:
-        if (not isinstance(layer, dict) or set(layer) - {"file", "synth", "at", "fx"}
+    tracks = []
+    for i, layer in enumerate(layers):
+        keys = {"name", "file", "synth", "at", "fx", "gain_db", "envelope"}
+        if (not isinstance(layer, dict) or set(layer) - keys
                 or ("file" in layer) == ("synth" in layer)):
-            raise ValueError("Use file or synth with optional at and fx in each layer")
-        if "file" in layer:
-            x = dsp.read(root / layer["file"])
-        else:
-            x = dsp.synth(**layer["synth"])
-        x = dsp.apply(x, layer.get("fx", []))
-        start = dsp.frames(layer.get("at", 0))
-        end = dsp.between(start + len(x), 1, dsp.frames(dsp.MAX_MS))
+            raise ValueError(f"Layer {i+1} needs file or synth with optional name, at, fx, gain_db, envelope")
+        tracks.append((layer.get("name", f"layer-{i+1:02}"), layer))
+    names = [name for name, _ in tracks]
+    valid_names(names)
+    unknown = (set(solo) | set(mute)) - set(names)
+    if unknown:
+        raise ValueError(f"Unknown layers: {sorted(unknown)}. Choose from {names}")
+    out = np.zeros(0)
+    for name, layer in tracks:
+        if (solo and name not in solo) or name in mute:
+            continue
+        try:
+            if "file" in layer:
+                x = dsp.read(root / layer["file"])
+            else:
+                x = dsp.synth(**layer["synth"])
+            x = dsp.apply(x, layer.get("fx", []))
+            if "envelope" in layer:
+                x = dsp.envelope(x, layer["envelope"])
+            if "gain_db" in layer:
+                x = dsp.gain(x, layer["gain_db"])
+            start = dsp.frames(layer.get("at", 0))
+            end = dsp.between(start + len(x), 1, dsp.frames(dsp.MAX_MS))
+        except (ValueError, TypeError, OSError) as exc:
+            raise ValueError(f"Layer {name}: {exc}") from exc
+        if stems is not None:
+            stems[name] = (start, x)
         if end > len(out):
             out = np.pad(out, (0, end-len(out)))
         out[start:end] += x
+    if not len(out):
+        raise ValueError("No active layers")
     return dsp.apply(out, recipe.get("fx", []))
+
+
+def sections(markers, length):
+    """Named starts on the final timeline, with no gaps or duplicate boundary samples."""
+    if not isinstance(markers, dict) or not markers:
+        raise ValueError("Set markers in the recipe to split this mix")
+    valid_names(markers)
+    starts = sorted((dsp.frames(ms), name) for name, ms in markers.items())
+    ends = [at for at, _ in starts[1:]] + [length]
+    if starts[0][0] != 0 or any(at >= end for (at, _), end in zip(starts, ends)):
+        raise ValueError("Markers must start at zero and use distinct frames inside the final mix")
+    return {name: (at, end) for (at, name), end in zip(starts, ends)}
+
+
+def export_parts(path, audio, stems, markers, *, stem_dir, split_dir, force, inputs):
+    """Preflight every destination first, including aliases of an input or of the master."""
+    parts = {}
+    reserved = [*inputs, path, index_path(path)]
+
+    def reserve(target, part):
+        preflight(target, force, reserved)
+        reserved.append(target)
+        parts[target] = part
+
+    if stem_dir:
+        for name, part in stems.items():
+            reserve(stem_dir / (name+".wav"), part)
+    if split_dir:
+        for name, (start, end) in sections(markers, len(audio)).items():
+            reserve(split_dir / (name+".wav"), (None, dsp.pcm(audio[start:end])))
+    if not parts:
+        return
+    dsp.pcm(audio)
+    # Float stems leave enough headroom to preserve the pre-master mix, including peaks over 0 dBFS.
+    length = max(at + len(x) for at, x in stems.values())
+    for target, (start, x) in parts.items():
+        if start is not None:
+            x = np.pad(x.astype(np.float32), (start, length-start-len(x)))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target.parent) as temp:
+            temp_path = Path(temp)/target.name
+            wavfile.write(temp_path, dsp.RATE, x)
+            os.replace(temp_path, target)
 
 
 def encode(path, samples, quality):

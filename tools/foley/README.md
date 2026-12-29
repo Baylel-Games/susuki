@@ -3,6 +3,42 @@
 Build short effects at development time. The game reads a single audio bank and its JSON index.
 It uses the existing Rust mixer. The neural models, Python and FFmpeg stay on the development machine.
 
+## Build a charged laser
+
+[The laser recipe](laser.json) uses 20 procedural layers. A relay accelerates under two rising coils.
+The charge drops out just before a sharp arc, descending beam and bass impact fire together at 1.6 s.
+The noise, sparks and reflected beam decay independently. No recordings or models are needed.
+
+With Python 3.12 and the packages below, run these from the repository root.
+
+```sh
+python -m pip install -r tools/foley/requirements.txt
+python tools/foley mix tools/foley/laser.json -o out/laser.wav --stems out/stems --split out/cues
+python tools/foley mix tools/foley/laser.json --solo beam --solo plasma -o out/beam.wav
+python tools/foley mix tools/foley/laser.json --mute sub -o out/no-sub.wav
+python tools/foley pack out/cues/charge.wav out/cues/blast.wav -o out/laser.ogg --quality 6
+```
+
+Only the last command needs FFmpeg. Use the full WAV for a fixed sequence or play the two bank
+clips separately. Start `charge` on button press and start `blast` on the firing event. In a game
+with a fixed windup, 1.6 s is 96 frames at 60 Hz. The clips play once. A longer hold leaves a
+quiet gap, and an early shot can overlap the charge.
+
+- Set `name` on a layer for `--solo` or `--mute`. Unnamed layers get `layer-01`, `layer-02`, etc.
+  Selection preserves offsets and skips unused inputs. Master effects still run on the selection.
+- Set `at` in ms. After the layer's effects, `envelope` interpolates pairs of local time in ms and
+  level in dB. For example, `[[0,-30],[200,0],[600,-12]]` swells and recedes. `gain_db` adjusts the
+  overall layer level. Replace a `synth` with `"file":"take.wav"` to layer a generated sound.
+- For `fm` synthesis, `ratio` sets modulator frequency relative to carrier frequency. `index` and
+  `end_index` change modulation depth over the sweep. `tremolo=4,1,18,4` accelerates from 4 to 18
+  pulses per second with full depth and a narrow pulse.
+- `--stems DIR` writes aligned float32 WAVs after per-layer processing, before master effects.
+  Sum at unity and apply the master chain once. The mix sidecar includes each layer's starting frame
+  and measurements relative to its own start.
+- `--split DIR` writes PCM16 sections of the final master. `"markers":{"charge":0,"blast":1600}`
+  names section starts in ms. The first must start at zero. Choose quiet boundaries for clean cuts.
+  Keep the stems for editing and ship just the bank and index.
+
 ## Play the Field demo
 
 Use Python 3.12 in a virtual environment. From the repository root, install the two processing
@@ -98,8 +134,8 @@ audible difference falls on the frame the game reports.
 - `effects` lists the argument order and defaults. Use milliseconds, Hz and dB. Effects run left
   to right in floating point. Tape pitch changes duration. The delay and reverb keep their tails.
   Loop crossfades shorten the clip. Finish with `peak` for headroom or `limit` to hard-clip peaks.
-- `mix` reads a JSON object with `layers` and optional master `fx`. Each layer has a WAV `file`
-  relative to the recipe, or a `synth` object with `kind` (sine, noise or engine), `ms`, optional
+- `mix` reads a JSON object with `layers`, optional `markers` and master `fx`. Each layer has a WAV `file`
+  relative to the recipe, or a `synth` object with `kind` (sine, FM, noise or engine), `ms`, optional
   `start_hz`, `end_hz` and `seed`. Per-layer `fx` runs before placement. `at` is the offset in ms,
   rounded once to the nearest sample. For the four-cylinder engine, firing frequency is RPM / 30.
 - `inspect` measures the mono 44.1 kHz PCM that feeds the effects. Onset is the first sample

@@ -36,6 +36,11 @@ def arguments(argv):
             cmd.add_argument("--voice", default="alba", help="built-in Pocket TTS voice")
         if name in ("process", "mix"):
             cmd.add_argument("input", type=Path)
+        if name == "mix":
+            cmd.add_argument("--solo", action="append", default=[], help="include this layer (repeatable)")
+            cmd.add_argument("--mute", action="append", default=[], help="skip this layer (repeatable)")
+            cmd.add_argument("--stems", type=Path, help="directory for aligned float WAVs before master FX")
+            cmd.add_argument("--split", type=Path, help="directory for separate cues cut at recipe markers")
         if name == "pack":
             cmd.add_argument("files", type=Path, nargs="+")
         if name not in ("pack", "demo"):
@@ -89,8 +94,19 @@ def run(args):
         inputs = [root/layer["file"] for layer in recipe["layers"]
                   if isinstance(layer, dict) and "file" in layer]
         assets.preflight(path, args.force, [args.input, *inputs])
-        audio = dsp.apply(assets.render(recipe, root), args.fx)
         info = {"input": str(args.input), "recipe": recipe, "fx": args.fx}
+        if args.action == "mix":
+            stems = {}
+            mix = assets.render(recipe, root, solo=args.solo, mute=args.mute, stems=stems)
+            audio = dsp.apply(mix, args.fx)
+            info.update(solo=args.solo, mute=args.mute)
+            info["tracks"] = {name: {"start_frame": start, **dsp.stats(x)}
+                              for name, (start, x) in stems.items()}
+            assets.export_parts(path, audio, stems, recipe.get("markers"),
+                                stem_dir=args.stems, split_dir=args.split,
+                                force=args.force, inputs=[args.input, *inputs])
+        else:
+            audio = dsp.apply(assets.render(recipe, root), args.fx)
     yield assets.save(path, audio, info, args.quality)
 
 

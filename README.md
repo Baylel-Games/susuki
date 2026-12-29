@@ -208,8 +208,8 @@ example. Games decide when to save and how to restore; the field keeps only its 
   download. Nothing sounds
   before the first key or click, M or `--mute` turns it off, and `--bench --wav FILE` writes a run's sound to a file.
 - **[Foley](tools/foley/README.md).** Generate effects and dialogue offline, edit WAVs in layers and pack a set
-  of named cues into one Ogg Vorbis, FLAC or WAV file and its index. Try the 12-cue Field demo or the
-  ambush scene. Only the finished bank and index go in the game.
+  of named cues into one Ogg Vorbis, FLAC or WAV file and its index. Try the [20-layer charged laser](tools/foley/README.md#build-a-charged-laser),
+  the 12-cue Field demo or the ambush scene. Only the finished bank and index go in the game.
 - **Video.** `--bench --video FILE` films a run at 60 frames a second without loss (needs ffmpeg), and a game can direct its
   own camera through `Play::camera`. `node tools/make-reel.js` films the field's trailer and cuts it to the music.
 - **Gamepad.** Left stick or d-pad moves, right stick turns and tilts the camera (not in the field), A/X or the right trigger

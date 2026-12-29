@@ -119,6 +119,58 @@ class Foley(unittest.TestCase):
         self.assertIn("parry", index["clips"])
         self.assertLess(dsp.stats(audio)["peak_dbfs"], -2)
 
+    def test_solo_mute_gain_and_envelope_use_local_time(self):
+        wavfile.write(self.root/"tap.wav", dsp.RATE, self.tick.astype(np.float32))
+        recipe = {"layers": [
+            {"name": "core", "file": "tap.wav"},
+            {"name": "tail", "file": "tap.wav", "at": 20, "gain_db": -3,
+             "envelope": [[0, -12], [20, 0]]}
+        ]}
+        tail = assets.render(recipe, self.root, solo=["tail"])
+        self.assertAlmostEqual(tail[1323], .5*dsp.db(-9))
+        np.testing.assert_array_equal(tail, assets.render(recipe, self.root, mute=["core"]))
+        recipe["layers"][0]["file"] = "missing.wav"
+        np.testing.assert_array_equal(tail, assets.render(recipe, self.root, solo=["tail"]))
+        with self.assertRaisesRegex(ValueError, "Unknown layers"):
+            assets.render(recipe, self.root, solo=["typo"])
+
+    def test_invalid_names_offsets_and_envelopes(self):
+        for names in [["../outside"], ["a", "A"], ["CON"], ["a/b"]]:
+            with self.assertRaises(ValueError):
+                assets.valid_names(names)
+        for markers in [{}, {"a": 1}, {"a": 0, "b": .001}, {"a": 0, "b": 10}]:
+            with self.assertRaises(ValueError):
+                assets.sections(markers, 441)
+        with self.assertRaises(ValueError):
+            dsp.envelope(self.tick, [[20, 0], [10, -5]])
+
+    def test_laser_stems_rebuild_premaster_and_split_is_exact(self):
+        tool = Path(__file__).parent.resolve()
+        stems, split = self.root/"stems", self.root/"split"
+        target = self.root/"laser.wav"
+        result = subprocess.run([sys.executable, str(tool), "mix", str(tool/"laser.json"),
+                                 "--stems", str(stems), "--split", str(split), "-o", str(target)],
+                                capture_output=True, text=True, check=True)
+        info = json.loads(result.stdout)
+        self.assertEqual(len(info["tracks"]), 20)
+        charge, blast = (wavfile.read(split/name)[1] for name in ("charge.wav", "blast.wav"))
+        self.assertEqual(len(charge), dsp.frames(1600))
+        self.assertLess(np.flatnonzero(np.abs(blast) > 300)[0], dsp.frames(1))
+        np.testing.assert_array_equal(wavfile.read(target)[1], np.r_[charge, blast])
+        parts = [dsp.read(stems/(name+".wav")) for name in info["tracks"]]
+        rebuilt = dsp.apply(sum(parts), info["recipe"]["fx"])
+        np.testing.assert_allclose(dsp.read(target), rebuilt, atol=2e-5)
+
+    def test_stem_conflict_protects_existing_files(self):
+        target = self.root/"tap.wav"
+        wavfile.write(target, dsp.RATE, self.tick)
+        with self.assertRaisesRegex(ValueError, "overwrite input"):
+            assets.export_parts(self.root/"master.wav", self.tick,
+                                {"a": (0, self.tick), "tap": (0, self.tick)}, None,
+                                stem_dir=self.root, split_dir=None, force=True, inputs=[target])
+        self.assertFalse((self.root/"a.wav").exists())
+        np.testing.assert_array_equal(dsp.read(target), self.tick)
+
     @unittest.skipUnless(os.environ.get("SUSUKI_FIELD_EXE"), "set SUSUKI_FIELD_EXE for GPU test")
     def test_only_parry_changes_on_the_logged_frame(self):
         source = showcase.ROOT/"parry.wav"

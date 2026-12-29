@@ -218,10 +218,14 @@ def crush(x, bits=8, hold=3):
 
 
 @effect
-def tremolo(x, hz, depth=.5):
-    """Sine LFO on amplitude."""
-    phase = 2*np.pi*between(hz, 0, 2000)*np.arange(len(x))/RATE
-    return x * (1 - between(depth, 0, 1)*(.5 - .5*np.cos(phase)))
+def tremolo(x, hz, depth=.5, end_hz=None, power=1):
+    """Amplitude pulses. Sweep to end_hz and raise power for narrower pulses."""
+    t = np.arange(len(x))/RATE
+    phase = 2*np.pi*between(hz, 0, 2000)*t
+    if end_hz is not None:
+        phase += np.pi*(between(end_hz, 0, 2000)-hz)*t*t*RATE/len(x)
+    pulse = np.clip(.5 + .5*np.cos(phase), 0, 1)**between(power, .1, 32)
+    return x * (1 - between(depth, 0, 1)*(1-pulse))
 
 
 @effect
@@ -302,8 +306,22 @@ def apply(x, effects):
     return x
 
 
-def synth(kind, ms, start_hz=440, end_hz=None, seed=7):
-    """Noise, oscillator sweeps and a simple four-stroke inline four."""
+def envelope(x, points):
+    """Interpolate dB between [local ms, level] points, holding the first and last values."""
+    if not isinstance(points, list) or not points:
+        raise ValueError("An envelope needs [ms, dB] points")
+    times, levels = [], []
+    for ms, level in points:
+        at = frames(ms)
+        if times and at <= times[-1]:
+            raise ValueError("Envelope times must increase by at least one sample")
+        times.append(at)
+        levels.append(between(level, -150, 60))
+    return x * np.power(10., np.interp(np.arange(len(x)), times, levels)/20)
+
+
+def synth(kind, ms, start_hz=440, end_hz=None, seed=7, ratio=2, index=2, end_index=None):
+    """Noise, oscillator and FM sweeps, and a simple four-stroke inline four."""
     t = np.arange(between(frames(ms), 2, frames(MAX_MS)))/RATE
     rng = np.random.default_rng(seed)
     if kind == "noise":
@@ -313,6 +331,17 @@ def synth(kind, ms, start_hz=440, end_hz=None, seed=7):
     phase = np.cumsum(hz)*(2*np.pi/RATE)
     if kind == "sine":
         return np.sin(phase)
+    if kind == "fm":
+        # Sweep the modulation depth independently of pitch. Oversample the bright sidebands.
+        ratio = between(ratio, .01, 20)
+        index = between(index, 0, 24)
+        end_index = index if end_index is None else between(end_index, 0, 24)
+        if max(start_hz, end_hz)*(1 + ratio*(1 + max(index, end_index))) > 2*RATE:
+            raise ValueError("FM sidebands too high. Reduce frequency, ratio or index")
+        n = len(t)*4
+        phase = np.cumsum(np.geomspace(start_hz, end_hz, n))*(2*np.pi/(RATE*4))
+        depth = np.linspace(index, end_index, n)
+        return signal.resample_poly(np.sin(phase + depth*np.sin(ratio*phase)), 1, 4)
     if kind == "engine":
         # hz tracks cylinder firings. Two firings per revolution.
         pulse = sum(np.sin(h*phase + .3*h)/h**.8 for h in range(1, 13))
