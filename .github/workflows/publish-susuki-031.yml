@@ -1,0 +1,54 @@
+name: Publish Susuki 0.3.1
+on:
+  push:
+    branches: ['release/v0.3.1']
+    paths: ['.github/workflows/publish-susuki-031.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'Baylel-Games/susuki'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Publish the verified merge of PR 16
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: Baylel-Games/susuki
+          TARGET: ef47973df8b06c5e332ddf5a6586df8151fd4334
+        run: |
+          set -eu
+          test "$(gh api repos/Baylel-Games/susuki/commits/main --jq .sha)" = "$TARGET"
+          test "$(gh api repos/Baylel-Games/susuki/git/commits/$TARGET --jq .tree.sha)" = "c98a06a47192c9db9e6e09a4bdb88995695e14a0"
+          cat > notes.md <<'END_NOTES'
+          **Susuki Foley** is a Rust tool for building game sounds from the command line. Layer a snap, a resonating body and a tail, audition variations, then export named cues that play when the game fires each event.
+          
+          ### Try it
+          
+          From the repository root, render a 20-layer laser with an 800 ms windup.
+          
+          ```sh
+          cargo foley mix laser --charge-ms 800 -o out/laser.wav --bank out/weapon.wav
+          ```
+          
+          Listen to `out/laser.wav`. Load `out/weapon.wav` and its adjacent JSON index with `susuki::sound::load_bank` to trigger `charge` and `blast` independently. Use `cargo foley mix laser --describe` to inspect the layers and markers.
+          
+          ### Design your own sounds
+          
+          - Mix synthesized impacts, strings, engines, granular textures, WAV recordings and local speech. Save recipes, compare takes and adjust individual layers without rewriting the effect.
+          - Use WAV with Rust alone. Ogg Vorbis and FLAC export use FFmpeg. Optional [TinyAudio](https://github.com/Baylel-Games/susuki/blob/v0.3.1/tools/foley/README.md#tinyaudio-setup) generates local samples during development. The game needs no Python, model weights or inference runtime.
+          - Try the [Field combat example](https://github.com/Baylel-Games/susuki/blob/v0.3.1/tools/foley/README.md#play-the-field-demo) or follow the updated [agent guide](https://github.com/Baylel-Games/susuki/blob/v0.3.1/AGENTS.md#make-sound-effects) and [game development skill](https://github.com/Baylel-Games/susuki/tree/v0.3.1/skills/susuki-game-dev).
+          
+          ### The Other Stag
+          
+          ```sh
+          cargo run --release --locked --example other_stag
+          ```
+          
+          In this [15-second cutscene](https://github.com/Baylel-Games/susuki/tree/v0.3.1/examples/other_stag), listen for the two taps of the falling acorn. Those same sounds ring out again as the antlers appear in the water. The embedded mix combines 15 local TinyAudio takes with synthesized layers across 171 sound placements.
+          
+          [Foley guide](https://github.com/Baylel-Games/susuki/blob/v0.3.1/tools/foley/README.md) · [Full changelog](https://github.com/Baylel-Games/susuki/compare/v0.3.0...v0.3.1)
+          END_NOTES
+          gh release create v0.3.1 --target "$TARGET" --title "Susuki 0.3.1" --notes-file notes.md --latest
+          test "$(gh api repos/Baylel-Games/susuki/commits/v0.3.1 --jq .sha)" = "$TARGET"
+          gh release view v0.3.1 --json url,tagName,isDraft,isPrerelease
