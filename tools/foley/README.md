@@ -3,6 +3,68 @@
 Build short effects at development time. The game reads a single audio bank and its JSON index.
 It uses the existing Rust mixer. The neural models, Python and FFmpeg stay on the development machine.
 
+## Create any layered sound
+
+The agent chooses the layers. Each `--layer` names a source, its timing and its effects. From the
+repository root, install the processing packages with `python -m pip install -r tools/foley/requirements.txt`.
+Use Python 3.12. For Ogg Vorbis and FLAC export, put FFmpeg with libvorbis on PATH.
+
+```sh
+python tools/foley mix --layer snap noise ms=18 highpass=900 --layer body sine hz=175:46 ms=230 --layer ring fm hz=612:395 ms=620 db=-12 at=6 reverb=445,0.28 --save out/hit.json -o out/hit.wav --bank out/hit.ogg
+python tools/foley mix out/hit.json --gain body=3 --mute ring -o out/dry.wav
+```
+
+The first command creates a sound from scratch and writes the recipe, preview and game bank together.
+The second auditions a change without touching the original. Add more layers to an existing recipe in
+the same way. To assemble a recipe on a machine without audio dependencies, use just `--save` or
+send JSON on stdin with `mix -`. Use `--describe` for a JSON summary without rendering or writing.
+
+| Source after the layer name | What it does |
+|---|---|
+| `noise ms=35 highpass=2300` | A short noise burst with a high-pass filter |
+| `sine hz=160:40 ms=280` | A pitch sweep from 160 to 40 Hz |
+| `fm hz=510 ratio=1.41 index=3 end_index=0.2` | A ringing tone whose modulation fades |
+| `engine hz=45:160 ms=1700` | A four-cylinder engine accelerating from 1,350 to 4,800 RPM |
+| `wav "raw/metal hit.wav" pitch=-2` | A source WAV relative to the working directory |
+| `tiny "A steel lock clicking open" seed=65 ms=750` | A local TinyAudio take cropped to 750 ms |
+| `speech "The gate is open." voice=alba` | A local Pocket TTS line |
+
+Use `at=MS` or `at=MARKER+MS` to place a layer and `db=-6` for its gain. Synthesis defaults to
+250 ms with a short attack and a release lasting 80% of the clip. Override with `fade=ATTACK,RELEASE`.
+Effects run left to right. Run `python tools/foley effects` for the list. New inline mixes peak at
+-2 dBFS before any additional master `--fx`. Noise seeds follow layer names unless explicitly set.
+
+### Attach sounds to events
+
+```sh
+python tools/foley mix --marker draw=0 --marker strike=400 --layer air noise ms=380 lowpass=2200 fade=350,26 --layer hit wav examples/rainstrike/audio/parry.wav at=strike --layer sub sine hz=161:40 ms=200 at=strike+8 db=-6 --save out/swing.json --bank out/swing.ogg
+python tools/foley mix out/swing.json --duration draw=600 --bank out/heavy.ogg
+```
+
+The bank now has two cues, `draw` and `strike`. Play them on the corresponding game events.
+Without markers a bank gets one cue named after the bank file. Use a simple filename such as
+`hit.ogg` or specify `--marker hit=0`. A duration edit scales the starts, oscillator lengths,
+envelopes and fades within the section up to the next marker. Later cues shift together.
+WAV and neural takes retain their original speed. Check tails near the cut before shipping.
+
+### Reuse generated layers
+
+After installing the optional TinyAudio and speech dependencies below, try
+
+```sh
+python tools/foley mix --layer lock tiny "A single metallic latch clicks open." ms=750 seed=65 --layer motor engine at=120 hz=48:110 ms=680 db=-12 --layer radio speech "The gate is open." at=850 highpass=300 --save out/gate.json -o out/gate.wav
+python tools/foley mix out/gate.json --gain lock=-6 --bank out/gate.ogg
+```
+
+The first render stores dry model output in `out/foley-cache` or the folder specified by `--cache`.
+Edits reuse it even with the model packages uninstalled. Change the prompt, voice or seed for a new
+take. Check `cache_hits` and `generated` in the command output. Unselected layers skip inference.
+Keep this cache and recipes private to the development project. They can contain prompt and voice data.
+Generated layers trim quiet edges automatically unless you include `cut`, `trim` or `isolate`.
+For a generated layer in JSON, use `"generate":{"kind":"tiny","text":"Wind in leaves","seed":12}`
+in place of `synth`. Saving resolves positions to milliseconds and rebases file paths. Solo and mute
+are temporary audition controls and leave all layers in the saved recipe.
+
 ## Build a charged laser
 
 For a game-ready bank, set the windup in milliseconds and adjust any named layer in dB. This command
@@ -18,7 +80,8 @@ its pitch and duration. `--gain` adds a relative dB change and can be repeated.
 
 Run `python tools/foley mix laser --describe` to see the controls as JSON using only standard Python.
 Replace `laser` with a recipe path for other sounds. Layer selection, gain adjustments and direct
-bank export are generic. Bank export needs named markers. The charge control is specific to the laser.
+bank export are generic. `--charge-ms 800` is shorthand for `--duration charge=800` on any recipe
+with a charge marker followed by another marker.
 
 [The laser recipe](laser.json) uses 20 procedural layers. A relay accelerates under two rising coils.
 The charge drops out just before a sharp arc, descending beam and bass impact fire together at 1.6 s.

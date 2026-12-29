@@ -26,10 +26,18 @@ cargo test --release --example viraj                                    # a game
 
 ## Make sound effects
 
-For a charged weapon, run `python tools/foley mix laser --charge-ms 800 --gain sub=3 --bank out/weapon.ogg`.
-This writes ready-to-play `charge` and `blast` clips in a bank with an index. Add `-o out/shot.wav` for
-a preview from the same render. Use `mix laser --describe` to see the layer names without loading any
-audio dependencies. The same `--gain`, `--solo`, `--mute` and `--bank` flags work with JSON recipes.
+Build a new sound with one `--layer NAME SOURCE` per component. Start with the transient, body and tail.
+Use any combination of noise, sine, FM, engine, WAV, TinyAudio or speech. No preset registration is needed.
+
+```sh
+python tools/foley mix --layer snap noise ms=18 highpass=900 --layer body sine hz=175:46 ms=230 --save out/hit.json --bank out/hit.ogg
+python tools/foley mix out/hit.json --gain body=3 --layer ring fm at=6 hz=612:395 ms=620 db=-12 reverb=445,0.28 -o out/heavy.wav
+```
+
+Use `--describe` to see the layer names and markers without loading any audio packages. Use `--solo`
+or `--mute` to isolate a layer. Name trigger points with `--marker pull=0 --marker release=500`, place
+a layer with `at=release+5`, then change the windup with `--duration pull=800`. Use `mix -` for JSON on stdin.
+Generated layers reuse dry takes in `out/foley-cache` when only processing or placement changes.
 
 Read [Foley](tools/foley/README.md). Run `python tools/foley effects` for the available operations and defaults.
 Keep source WAVs in the development project. Use `python tools/foley inspect FILE.wav` to check lead-in and

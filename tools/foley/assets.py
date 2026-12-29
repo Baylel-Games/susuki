@@ -18,10 +18,19 @@ def render(recipe, root=Path("."), *, solo=(), mute=(), stems=None, cache=None):
     unknown = (set(solo) | set(mute)) - set(names)
     if unknown:
         raise ValueError(f"Unknown layers: {sorted(unknown)}. Choose from {names}")
+    active = [(name, layer) for name, layer in tracks.items()
+              if (not solo or name in solo) and name not in mute]
+    if not active:
+        raise ValueError("No active layers")
+    if any("generate" in layer for _, layer in active):
+        # A typo or missing WAV in a later track should never cost a model run.
+        list(dsp.chain(recipe.get("fx", [])))
+        for name, layer in active:
+            list(dsp.chain(layer.get("fx", [])))
+            if "file" in layer and not (root/layer["file"]).is_file():
+                raise ValueError(f"Layer {name}: missing WAV {root/layer['file']}")
     out = np.zeros(0)
-    for name, layer in tracks.items():
-        if (solo and name not in solo) or name in mute:
-            continue
+    for name, layer in active:
         try:
             if "file" in layer:
                 x = dsp.read(root / layer["file"])
@@ -45,8 +54,6 @@ def render(recipe, root=Path("."), *, solo=(), mute=(), stems=None, cache=None):
         if end > len(out):
             out = np.pad(out, (0, end-len(out)))
         out[start:end] += x
-    if not len(out):
-        raise ValueError("No active layers")
     return dsp.apply(out, recipe.get("fx", []))
 
 

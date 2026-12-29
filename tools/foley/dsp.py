@@ -287,7 +287,8 @@ def grains(x, length=1000, grain=70, per_second=35, spread=3, seed=7):
     return out
 
 
-def apply(x, effects):
+def chain(effects):
+    """Check effect names, numbers and argument counts before expensive source generation."""
     if not isinstance(effects, list):
         raise ValueError("fx must be a list of effect strings")
     for spec in effects:
@@ -300,7 +301,16 @@ def apply(x, effects):
             args = [float(v) for v in values.split(",")] if sep else []
             if not all(map(isfinite, args)):
                 raise ValueError("Use finite numbers")
-            x = check(EFFECTS[name](x, *args))
+            signature(EFFECTS[name]).bind(None, *args)
+            yield spec, EFFECTS[name], args
+        except (ValueError, TypeError, OverflowError) as err:
+            raise ValueError(f"{spec}: {err}") from err
+
+
+def apply(x, effects):
+    for spec, fn, args in chain(effects):
+        try:
+            x = check(fn(x, *args))
         except (ValueError, TypeError, OverflowError) as err:
             raise ValueError(f"{spec}: {err}") from err
     return x

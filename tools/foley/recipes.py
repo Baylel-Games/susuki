@@ -34,10 +34,20 @@ def tracks(recipe):
             raise ValueError(f"Layer {i+1} needs exactly one source: file, synth or generate")
         if not isinstance(layer.get("fx", []), list) or not all(isinstance(s, str) for s in layer.get("fx", [])):
             raise ValueError(f"Layer {i+1} fx must be a list")
-        if "file" not in layer:
+        if "file" in layer:
+            if not isinstance(layer["file"], str) or not layer["file"]:
+                raise ValueError(f"Layer {i+1} needs a WAV path")
+        else:
             spec = layer.get("synth", layer.get("generate"))
             if not isinstance(spec, dict) or "kind" not in spec:
                 raise ValueError(f"Layer {i+1} needs a source kind")
+            seed = spec.get("seed", 7)
+            if not isinstance(seed, int) or not 0 <= seed < 2**63:
+                raise ValueError(f"Layer {i+1} needs a nonnegative integer seed below 2^63")
+            if "generate" in layer:
+                text = spec.get("text")
+                if spec["kind"] not in ("tiny", "speech") or not isinstance(text, str) or not text.strip():
+                    raise ValueError(f"Layer {i+1} needs a tiny or speech source and non-empty text")
         result.append((layer.get("name", f"layer-{i+1:02}"), layer))
     valid_names(name for name, _ in result)
     return dict(result)
@@ -95,7 +105,7 @@ def inline(words, root):
         if kind == "fm":
             for key in ("ratio", "index", "end_index"):
                 if key in opts:
-                    data[key] = float(opts.pop(key))
+                    data[key] = number(opts.pop(key), .01, 20) if key == "ratio" else number(opts.pop(key), 0, 24)
         if kind in ("noise", "engine"):
             data["seed"] = int(opts.pop("seed", zlib.crc32(name.encode())))
         layer["synth"] = data
@@ -173,12 +183,16 @@ def load(args):
     else:
         if source.parent == Path(".") and not source.suffix and not source.exists():
             source = Path(__file__).with_name(source.name+".json")
-        recipe = json.loads(source.read_text(encoding="utf-8"))
+        recipe = json.loads(source.read_text(encoding="utf-8-sig"))
     root = source.parent if source else Path(".")
     if not isinstance(recipe, dict) or not isinstance(recipe.get("layers"), list):
         raise ValueError("A mix needs a layers array")
+    if not isinstance(recipe.get("fx", []), list):
+        raise ValueError("Master fx must be a list")
     recipe["layers"].extend(inline(words, root) for words in args.layer)
     by_name = tracks(recipe)
+    if "markers" in recipe and not isinstance(recipe["markers"], dict):
+        raise ValueError("Markers must be an object with named start times in ms")
     for name, value in pairs(args.marker):
         marks = recipe.setdefault("markers", {})
         if name in marks:
@@ -200,7 +214,7 @@ def load(args):
                     at = float(at)
                 except ValueError:
                     raise ValueError(f"Unknown position {at!r}. Choose a time or marker {list(marks)}") from None
-        if at or "at" in layer:
+        if "at" in layer:
             layer["at"] = number(at, 0, 60000)
     if args.charge_ms is not None:
         retime(recipe, "charge", number(args.charge_ms, 400, 6000))
