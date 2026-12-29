@@ -8,4 +8,5 @@ const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit"
 run("cargo", ["run", "--release", "--example", "lab", "--", "--pack", "target/lab.pack"]);
 run("cargo", ["build", "--release", "--target", "wasm32-unknown-unknown", "--example", "lab"]);
 run("wasm-bindgen", ["--target", "web", "--no-typescript", "--out-dir", "web/pkg", path.join(process.env.CARGO_TARGET_DIR || "target", "wasm32-unknown-unknown", "release", "examples", "lab.wasm")]);
+require("./build-docs.js");
 console.log("built web/pkg/lab.js and lab_bg.wasm: open lab.html");

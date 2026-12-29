@@ -1,0 +1,28 @@
+# Susuki
+
+> Susuki is an open-source Rust engine for 2.5D pixel-art games on desktop and the web. It renders stacked sprites with wgpu. A coding agent can edit source files, run scripted gameplay and inspect PNG captures from the terminal.
+
+The standard Rust tests run without a GPU. Off-screen gameplay and screenshots need a graphics adapter. Browser demos require WebGPU. The engine is MIT-licensed. Keep the separate credits with Aegean Rally's recorded engine sounds.
+
+## Start here
+
+- [Susuki](https://susuki.baylel.games/) offers browser demos and starter prompts for Codex and Claude Code.
+- [Getting started](https://susuki.baylel.games/docs/) covers prerequisites, a small checkout, starter selection and browser builds.
+- [CLI reference](https://susuki.baylel.games/docs/cli/) lists test commands, script behaviour, render flags and output paths.
+- [Testing a pixel-art game](https://susuki.baylel.games/guides/test-a-pixel-art-game/) reproduces a combat check and the same frame at noon and midnight.
+
+## Repository
+
+- [Source and README](https://github.com/Baylel-Games/susuki) includes engine architecture, measurements and current limitations.
+- [AGENTS.md](https://github.com/Baylel-Games/susuki/blob/main/AGENTS.md) explains how to start a new game, edit assets and verify changes.
+- [Field](https://github.com/Baylel-Games/susuki/tree/main/examples/field) is the combat starter with a playable level and scripted fight.
+- [Lamplighter](https://github.com/Baylel-Games/susuki/tree/main/examples/lamplighter) is a small non-combat game with win and loss scripts.
+- [Latest stable release](https://github.com/Baylel-Games/susuki/releases/latest) lists the published version and its changes.
+- [License and credits](https://github.com/Baylel-Games/susuki#license) covers the engine and bundled assets.
+
+## Optional
+
+- [Feature lab](https://susuki.baylel.games/lab.html) runs individual scenes in a WebGPU browser.
+- [Saved games](https://github.com/Baylel-Games/susuki/blob/main/docs/saves.md) covers save slots and recovery.
+- [Cutscenes](https://github.com/Baylel-Games/susuki/blob/main/docs/cinematics.md) covers actors, camera tracks and cues.
+- [Games made with Susuki](https://baylel.games/susuki/) includes games, community work and references.

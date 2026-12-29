@@ -1,0 +1,148 @@
+/* Shared by the landing page, docs and guides. Demos keep their own canvas styles. */
+:root {
+  color-scheme: dark;
+  --bg: #141222;
+  --surface: #201e32;
+  --border: #3a374e;
+  --ink: #f7f5ff;
+  --dim: #bbbcd4;
+  --accent: #ffce89;
+  --link: #99e2a2;
+  --mono: ui-monospace, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.6 system-ui, sans-serif; }
+.wrap { width: min(1160px, 91%); margin-inline: auto; }
+a { color: var(--link); text-underline-offset: .2em; text-decoration-thickness: 1px; }
+a:hover { color: var(--ink); }
+a:focus-visible, button:focus-visible, pre:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+img { display: block; max-width: 100%; height: auto; image-rendering: pixelated; }
+p { color: var(--dim); margin: .75em 0; }
+strong, code { color: var(--ink); }
+code { font: .93em/1.55 var(--mono); overflow-wrap: anywhere; }
+pre { margin: 1em 0; padding: 18px 20px; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; font: 15px/1.6 var(--mono); }
+pre code { font: inherit; }
+h1, h2, h3 { margin: 0; letter-spacing: -.035em; line-height: 1.14; text-wrap: balance; }
+h1 { font-size: clamp(2.4rem, 5vw, 4.1rem); }
+h2 { font-size: clamp(1.7rem, 2.7vw, 2.3rem); }
+h3 { font-size: 1.26rem; }
+figure { margin: 0; }
+.eyebrow, .frame-id, .pair figcaption, .contents b {
+  font: 600 13px/1.45 var(--mono); text-transform: uppercase; letter-spacing: .085em; color: var(--accent);
+}
+.eyebrow { margin: 0 0 16px; }
+.lead { font-size: clamp(1.07rem, 1.5vw, 1.24rem); line-height: 1.55; margin: 20px 0 0; }
+.skip { position: absolute; left: 4%; top: -10rem; background: var(--bg); padding: 10px 24px; z-index: 1; }
+.skip:focus { top: 10px; }
+.sr-only, .preview input { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+.site-nav, .site-footer, .actions, .heading-row, .bar { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+.site-nav { font-size: 15px; font-weight: 600; min-height: 82px; border-bottom: 1px solid var(--border); }
+.site-nav a, .site-footer a { color: var(--dim); text-decoration: none; }
+.site-nav a:hover, .site-footer a:hover, .site-nav a[aria-current] { color: var(--accent); }
+.site-nav .brand { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; color: var(--ink); font: 800 24px var(--mono); letter-spacing: -.06em; }
+.brand img { margin-left: -6px; }
+.site-nav .github { color: var(--link); }
+.site-footer { padding-block: 27px 38px; border-top: 1px solid var(--border); font-size: 14px; gap: 10px 24px; }
+.site-footer a:first-child { margin-right: auto; }
+
+/* Home */
+.hero, .agent { display: grid; grid-template-columns: minmax(0, .87fr) minmax(0, 1.13fr); gap: 5%; align-items: center; }
+.hero { padding-block: clamp(38px, 5.3vw, 76px); }
+.hero h1 span { color: var(--accent); }
+.actions { margin-top: 28px; font-size: 16px; font-weight: 650; gap: 16px 24px; }
+a.button { background: var(--link); color: #141c21; padding: 11px 20px; text-decoration: none; box-shadow: 0 4px #447f5b; border-radius: 4px; }
+a.button:hover { background: #c1fac8; }
+.button span { margin-left: 9px; }
+.preview fieldset {
+  margin: 0; border: 1px solid var(--border); min-width: 0; padding: 0; background: var(--surface);
+  display: grid; grid-template-columns: auto auto 1fr; align-items: center; border-radius: 8px; overflow: hidden;
+}
+.preview img { width: 100%; grid-column: 1 / -1; }
+#noon:checked ~ .night, #night:checked ~ .noon { display: none; }
+.preview label { padding: 7px 12px; margin: 6px 0 6px 6px; font-size: 14px; font-weight: 600; cursor: pointer; border-radius: 4px; color: var(--dim); }
+.preview label:hover { color: var(--ink); }
+.preview input:checked + label { background: var(--accent); color: var(--bg); }
+.preview input:focus-visible + label { outline: 2px solid white; outline-offset: 2px; }
+.frame-id { justify-self: end; margin-right: 14px; color: var(--dim); }
+.preview figcaption { margin-top: 10px; font-size: 14px; }
+.preview figcaption a { text-decoration: none; }
+.preview figcaption a:hover { text-decoration: underline; }
+.band, .article section { border-top: 1px solid var(--border); padding-block: 38px; }
+.heading-row { justify-content: space-between; gap: 8px; color: var(--dim); font-size: 15px; margin-bottom: 24px; }
+.heading-row h2 { color: var(--ink); }
+#nogpu { margin-bottom: 20px; padding: 14px 18px; border-left: 3px solid var(--accent); background: var(--surface); font-size: 15px; }
+.games { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+.game { text-decoration: none; color: var(--ink); }
+.game img { border-radius: 6px; width: 100%; }
+.game:hover img { outline: 2px solid var(--link); }
+.game h3 { margin-top: 16px; display: flex; align-items: center; justify-content: space-between; }
+.game h3::after { content: "▶"; font-size: 15px; color: var(--link); }
+.game p { font-size: 15px; margin: 6px 0 0; }
+.agent { align-items: start; padding-block: 48px; }
+.agent h2 { max-width: 18ch; }
+.box { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.bar { justify-content: space-between; gap: 4px; padding: 9px; border-bottom: 1px solid var(--border); }
+.bar button { background: transparent; padding: 7px 11px; border: 1px solid transparent; border-radius: 4px; color: var(--dim); font: 600 14px/1.45 system-ui, sans-serif; cursor: pointer; }
+.bar button:hover, .bar [aria-selected=true] { color: var(--ink); background: #39364e; }
+#copy { border-color: var(--link); color: var(--link); }
+.box pre { margin: 0; padding: 18px; font-size: 13px; overflow-y: auto; max-height: 20rem; background: transparent; }
+.note { text-align: center; color: var(--dim); font-size: 14px; margin: 0 0 32px; }
+
+/* Documentation */
+.manual { display: grid; grid-template-columns: 220px minmax(0, 780px); gap: 7%; padding-block: 54px; }
+.contents { position: sticky; top: 30px; align-self: start; display: grid; gap: 12px; font-size: 15px; }
+.contents b { margin-bottom: 4px; }
+.contents a { color: var(--dim); text-decoration: none; }
+.contents a:hover { color: var(--link); text-decoration: underline; }
+.article { min-width: 0; }
+.article h1 { font-size: clamp(2.3rem, 4vw, 3.25rem); }
+.article header { padding-bottom: 32px; }
+.article section { scroll-margin-top: 20px; }
+.article section > :last-child { margin-bottom: 0; }
+.article h2 { font-size: clamp(1.55rem, 3vw, 2rem); margin-bottom: 16px; }
+.article h3 { margin: 28px 0 6px; }
+.article li { color: var(--dim); margin: 8px 0; }
+.article ul { padding-left: 22px; }
+.article pre, blockquote { border-left: 3px solid var(--link); }
+.article dt { margin-top: 18px; font-weight: 650; }
+.article dd { margin: 2px 0; color: var(--dim); }
+.article .caption { font-size: 15px; }
+blockquote { border-color: var(--accent); padding: 8px 20px; margin: 20px 0; }
+.guide { max-width: 1024px; margin-block: 52px; }
+.guide header, .guide section { max-width: 780px; margin-inline: auto; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 30px; }
+.pair figcaption { padding-top: 8px; font-size: 12px; }
+.pair figure + figure figcaption { color: #abcaff; }
+@media (max-width: 900px) {
+  .hero, .agent, .manual { grid-template-columns: minmax(0, 1fr); gap: 32px; max-width: 720px; margin-inline: auto; }
+  .hero h1 { max-width: 18ch; }
+  .hero h1 span { white-space: nowrap; }
+  .manual { padding-block: 34px; }
+  .contents { position: static; display: flex; flex-wrap: wrap; gap: 6px 18px; }
+  .contents b { flex-basis: 100%; }
+  .games { gap: 18px; }
+}
+@media (max-width: 680px) {
+  .site-nav { min-height: 68px; gap: 14px; font-size: 14px; }
+  .site-nav .brand { font-size: 20px; gap: 2px; }
+  .brand img { width: 34px; }
+  .site-nav .github span { display: none; }
+  .site-footer a:first-child { flex-basis: 100%; }
+  .games, .pair { grid-template-columns: 1fr; gap: 24px; }
+  .game h3 { margin-top: 12px; }
+  .heading-row { display: block; }
+  .heading-row h2 { margin-bottom: 6px; }
+  .bar button { padding: 7px 8px; font-size: 13px; }
+  .article pre { padding: 14px; font-size: 14px; }
+  .guide { margin-block: 34px; }
+  .band, .article section { padding-block: 30px; }
+  .article { font-size: 16px; }
+}
+@media (max-width: 430px) {
+  .site-nav { gap: 10px; font-size: 13px; }
+  .hero h1 span { white-space: normal; }
+  .frame-id { font-size: 11px; }
+  .preview label { padding-inline: 8px; }
+  .actions { font-size: 14px; gap: 15px; }
+  a.button { padding: 10px 14px; }
+}
