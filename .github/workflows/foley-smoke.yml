@@ -1,18 +1,16 @@
-name: Check Foley generators
+name: Susuki Foley showcase
 on:
   push:
     branches: [feat/foley]
-    paths: ['tools/foley/sources.py', '.github/workflows/foley-smoke.yml']
+    paths: ['.github/workflows/foley-smoke.yml']
 permissions:
   contents: read
 jobs:
-  cpu:
+  showcase:
     runs-on: ubuntu-latest
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        source: [tiny, speech]
+    env:
+      HF_HUB_DISABLE_XET: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,21 +18,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - if: matrix.source == 'tiny'
-        run: pip install -q -r tools/foley/requirements-tiny.txt
-      - if: matrix.source == 'speech'
+      - name: Set up offline rendering tools
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -q 'pocket-tts>=4.0.1,<5'
-      - name: Render a real take on CPU
-        env:
-          SOURCE: ${{ matrix.source }}
-          HF_HUB_DISABLE_XET: "1"
+          pip install -q -r tools/foley/requirements-tiny.txt 'pocket-tts>=4.0.1,<5'
+      - name: Test and render Susuki effects, radio dialogue and a game bank
         run: |
-          if [ "$SOURCE" = tiny ]; then
-            python tools/foley generate "A single footstep on crunchy dry leaves." --seed 85 -o out/raw.wav
-          else
-            python tools/foley speak "The bridge is out. Take the forest road." --seed 85 -o out/raw.wav
-          fi
-          python tools/foley process out/raw.wav --fx trim highpass=70 fade=1,20 peak=-2 -o out/game.wav
-          python tools/foley inspect out/game.wav
+          python -m unittest discover -s tools/foley -v
+          python tools/foley generate "A single footstep on crunchy dry leaves." --seed 85 -o out/ambush/leaves.wav
+          python tools/foley speak "The bridge is out. Take the forest road." --seed 85 -o out/ambush/voice.wav
+          python tools/foley mix tools/foley/ambush.json -o out/showcase/Ambush.ogg
+          python tools/foley demo -o out/showcase/field.ogg
+          ffmpeg -v error -i out/showcase/Ambush.ogg -f null -
+          echo "Ambush.ogg is an original effects scene. Field is a bank for the Field example. Made with Susuki and its Rainstrike effects by Baylel Games. Leaf texture generated with TinyAudio-MF (https://huggingface.co/junxiliu/TinyAudio). Synthetic radio line generated with Pocket TTS by Kyutai (https://huggingface.co/kyutai/pocket-tts) using the Alba voice performed by Alba MacKenna (https://huggingface.co/kyutai/tts-voices). Both voice and speech model are CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). The line was filtered, compressed and mixed." > out/showcase/Credits.txt
+          cp LICENSE out/showcase/LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Susuki-Foley
+          path: out/showcase/
+          retention-days: 30

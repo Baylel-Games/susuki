@@ -1,0 +1,46 @@
+{
+  "layers": [
+    {
+      "synth": {"kind":"engine", "ms":1680, "start_hz":38, "end_hz":208},
+      "fx": ["highpass=40", "drive=4", "fade=110,95", "peak=-7"]
+    },
+    {
+      "at":1620, "synth":{"kind":"engine", "ms":1380, "start_hz":117, "end_hz":201},
+      "fx": ["drive=5", "fade=95,360", "peak=-8"]
+    },
+    {
+      "at":2460, "synth":{"kind":"noise", "ms":1100},
+      "fx": ["highpass=680", "lowpass=2800", "tremolo=17,0.42", "fade=240,770", "peak=-10"]
+    },
+    {
+      "at":2820, "file":"../../out/ambush/leaves.wav",
+      "fx": ["trim=-30,5", "cut=0,1700", "highpass=300", "fade=2,170", "peak=-7"]
+    },
+    {
+      "at":3660, "file":"../../out/ambush/leaves.wav",
+      "fx": ["trim=-30,5", "cut=0,780", "pitch=-3", "fade=1,130", "peak=-12"]
+    },
+    {
+      "at":4300, "file":"../../out/ambush/voice.wav",
+      "fx": ["trim=-45,15", "highpass=340", "lowpass=3600", "compress=-20,3", "drive=6",
+             "fade=3,38", "delay=75,0.15,2", "peak=-4"]
+    },
+    {
+      "at":7060, "synth":{"kind":"sine", "ms":300, "start_hz":2400, "end_hz":88},
+      "fx": ["tremolo=62,0.4", "fade=2,285", "drive=3", "delay=95,0.28,3", "peak=-8"]
+    },
+    {
+      "at":7290, "file":"../../examples/rainstrike/audio/swish.wav",
+      "fx": ["pitch=-3", "peak=-7"]
+    },
+    {
+      "at":7400, "file":"../../examples/rainstrike/audio/parry.wav",
+      "fx": ["eq=2400,3", "reverb=1850,0.32", "peak=-3"]
+    },
+    {
+      "at":7400, "synth":{"kind":"sine", "ms":500, "start_hz":170, "end_hz":32},
+      "fx": ["fade=1,485", "peak=-8"]
+    }
+  ],
+  "fx": ["highpass=32", "compress=-12,2,4,125", "fade=5,230", "peak=-2"]
+}

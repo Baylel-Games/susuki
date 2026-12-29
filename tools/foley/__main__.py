@@ -83,12 +83,11 @@ def run(args):
             recipe = json.loads(args.input.read_text(encoding="utf-8"))
             if not isinstance(recipe, dict) or not isinstance(recipe.get("layers"), list):
                 raise ValueError("A mix needs a layers array")
-            root = args.input.parent
         else:
             recipe = {"layers": [{"file": args.input.name}]}
-            root = args.input.parent
+        root = args.input.parent
         inputs = [root/layer["file"] for layer in recipe["layers"]
-                   if isinstance(layer, dict) and "file" in layer]
+                  if isinstance(layer, dict) and "file" in layer]
         assets.preflight(path, args.force, [args.input, *inputs])
         audio = dsp.apply(assets.render(recipe, root), args.fx)
         info = {"input": str(args.input), "recipe": recipe, "fx": args.fx}

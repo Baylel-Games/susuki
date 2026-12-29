@@ -68,6 +68,8 @@ class Pocket:
     """Use a built-in English speaker, with the same model loaded for all takes."""
 
     def __init__(self, voice):
+        if not voice.isidentifier():
+            raise ValueError("Choose a built-in Pocket TTS voice, e.g. alba")
         try:
             import torch
             from pocket_tts import TTSModel

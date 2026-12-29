@@ -18,6 +18,9 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod bank;
+pub use bank::{decode_bank, load_bank};
+
 /// Samples a second of clips, and of everything mixed here.
 pub const RATE: u32 = 44_100;
 const STEREO: ChannelCount = ChannelCount::new(2).unwrap();

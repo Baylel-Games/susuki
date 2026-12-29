@@ -22,6 +22,7 @@ const FAR: f32 = 420.0;
 /// Px run between two footsteps.
 const STRIDE: f32 = 24.0;
 
+#[derive(Clone)]
 struct Bank {
     swing: Clip,
     swing_foe: Clip,
@@ -131,6 +132,7 @@ fn bank() -> &'static Bank {
 
 /// Follows the fight and plays what happens in it.
 pub struct Sounds {
+    clips: Bank,
     /// `Game::ticks` up to which everything has been heard.
     heard: u64,
     music: Option<PathBuf>,
@@ -141,13 +143,38 @@ pub struct Sounds {
 }
 
 impl Sounds {
-    pub fn new() -> Sounds {
+    pub fn new() -> Result<Sounds, String> {
+        let mut clips = bank().clone();
+        // A bank can replace just one cue. Unchanged events keep the procedural defaults.
+        if let Some(path) = std::env::var_os("SUSUKI_FOLEY") {
+            for (name, clip) in susuki::sound::load_bank(&PathBuf::from(path))? {
+                let slot = match name.as_str() {
+                    "swing" => &mut clips.swing,
+                    "swing_foe" => &mut clips.swing_foe,
+                    "hit" => &mut clips.hit,
+                    "kill" => &mut clips.kill,
+                    "hurt" => &mut clips.hurt,
+                    "clang" => &mut clips.clang,
+                    "dash" => &mut clips.dash,
+                    "whirl" => &mut clips.whirl,
+                    "gale" => &mut clips.gale,
+                    "guard" => &mut clips.guard,
+                    "parry" => &mut clips.parry,
+                    "refused" => &mut clips.refused,
+                    "tick" => &mut clips.tick,
+                    "take" => &mut clips.take,
+                    "step" => &mut clips.step,
+                    _ => return Err(format!("unknown field sound {name}")),
+                };
+                *slot = clip;
+            }
+        }
         let music = ["ogg", "mp3", "flac", "wav"].map(|e| PathBuf::from(format!("music/field.{e}"))).into_iter().find(|f| files::is_file(f));
-        Sounds { heard: 0, music, was: None, run: 0.0, noise: Noise(77) }
+        Ok(Sounds { clips, heard: 0, music, was: None, run: 0.0, noise: Noise(77) })
     }
 
     pub fn frame(&mut self, game: &Game, scene: &Scene, sound: &mut Sound, cam_angle: f32, hud: &mut Hud) {
-        let b = bank();
+        let b = &self.clips;
         let ear = game.focus();
         // in the options nothing is quieter, so that one hears what one sets
         let dim = if matches!(hud.screen, Screen::Playing | Screen::Options) { 1.0 } else { IN_MENU };

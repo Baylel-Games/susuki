@@ -88,7 +88,8 @@ def pcm(x):
         raise ValueError("Silent result. Check the source, cut range and gain")
     if top > 1.0:
         raise ValueError(f"Peak {decibels(top)} dBFS would clip. End with peak=-1 or limit=-1")
-    return np.rint(x * 32767).astype(np.int16)
+    # Preserve all 65,536 values when repacking mono PCM16 without edits.
+    return np.minimum(32767, np.rint(x * 32768)).astype(np.int16)
 
 
 @effect
@@ -105,6 +106,22 @@ def trim(x, threshold_db=-45, pad=2):
     if not active.size:
         raise ValueError("Nothing above threshold")
     return x[max(0, active[0]-frames(pad)):active[-1]+1+frames(pad)]
+
+
+@effect
+def isolate(x, number=1, threshold_db=-24, gap=100, pad=5):
+    """Pick a one-based hit separated from others by gap ms of quiet."""
+    if int(number) != number or number < 1:
+        raise ValueError("Hit numbers start at 1")
+    threshold = np.max(np.abs(x))*db(between(threshold_db, -120, -.01))
+    active = np.flatnonzero(np.abs(x) > threshold)
+    splits = np.flatnonzero(np.diff(active) > max(1, frames(gap))) + 1
+    if not active.size or number > len(splits)+1:
+        raise ValueError(f"No hit {number:g} at {threshold_db:g} dB")
+    group = int(number)-1
+    first = active[splits[group-1]] if group else active[0]
+    last = active[splits[group]-1] if group < len(splits) else active[-1]
+    return x[max(0, first-frames(pad)):last+1+frames(pad)]
 
 
 @effect
