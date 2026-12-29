@@ -102,7 +102,10 @@ class LayerCache:
         self.renders = 0
 
     def get(self, kind, text, seed=7, voice=None):
-        import dsp
+        if __package__:
+            from . import dsp
+        else:
+            import dsp
         from scipy.io import wavfile
 
         if kind not in ("tiny", "speech") or not text.strip() or not 0 <= seed < 2**63:

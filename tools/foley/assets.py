@@ -8,8 +8,11 @@ import tempfile
 import numpy as np
 from scipy.io import wavfile
 
-import dsp
-import recipes
+if __package__:
+    from . import dsp, recipes
+else:
+    import dsp
+    import recipes
 
 
 def render(recipe, root=Path("."), *, solo=(), mute=(), stems=None, cache=None):

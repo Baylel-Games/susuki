@@ -27,7 +27,9 @@ cargo test --release --example viraj                                    # a game
 ## Make sound effects
 
 Build a new sound with one `--layer NAME SOURCE` per component. Start with the transient, body and tail.
-Use any combination of noise, sine, FM, engine, WAV, TinyAudio or speech. No preset registration is needed.
+Use `impact` for a struck object, `string` for tension and recoil, and `texture` for irregular contact
+or air. Combine them with noise, sine, FM, engine, WAV, TinyAudio or speech. The `resonate` effect
+adds a vibrating body to any source. No preset registration is needed.
 
 ```sh
 python tools/foley mix --layer snap noise ms=18 highpass=900 --layer body sine hz=175:46 ms=230 --save out/hit.json --bank out/hit.ogg
@@ -38,6 +40,11 @@ Use `--describe` to see the layer names and markers without loading any audio pa
 or `--mute` to isolate a layer. Name trigger points with `--marker pull=0 --marker release=500`, place
 a layer with `at=release+5`, then change the windup with `--duration pull=800`. Use `mix -` for JSON on stdin.
 Generated layers reuse dry takes in `out/foley-cache` when only processing or placement changes.
+
+For code-driven sound design, use `from tools.foley.design import layer, render, variations, audition`
+from the repository root. Compare named recipes in one Python process. The [Python example](tools/foley/README.md#compare-takes-in-python)
+writes a level-matched preview, original masters, editable recipes and an optional bank. Check
+`edge_warnings` for abrupt cue boundaries and listen to the result before choosing a take.
 
 Read [Foley](tools/foley/README.md). Run `python tools/foley effects` for the available operations and defaults.
 Keep source WAVs in the development project. Use `python tools/foley inspect FILE.wav` to check lead-in and

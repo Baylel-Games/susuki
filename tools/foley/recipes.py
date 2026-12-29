@@ -68,15 +68,24 @@ def pairs(specs):
         yield name, value
 
 
+PHYSICAL = {
+    "string": {"position": (.01, .99), "stiffness": (0, .02), "hardness": (0, 1), "damping": (0, 1)},
+    "impact": {"hardness": (0, 1), "damping": (0, 1)},
+    "texture": {"density": (1, 2000), "grain": (.5, 120), "spread": (0, 36)},
+}
+CONTROLS = {"db", "ms", "at", "hz", "ratio", "index", "end_index", "seed", "voice", "modes"}
+CONTROLS.update(key for controls in PHYSICAL.values() for key in controls)
+
+
 def inline(words, root):
     """--layer NAME SOURCE [source argument] [key=value ...] [effects ...]."""
     if len(words) < 2:
         raise ValueError("--layer needs a name and a source")
     name, kind, *tokens = words
     layer = {"name": name}
-    synth = kind in ("noise", "sine", "fm", "engine")
+    synth = kind in ("noise", "sine", "fm", "engine") or kind in PHYSICAL
     if not synth and kind not in ("wav", "tiny", "speech"):
-        raise ValueError(f"{name}: choose noise, sine, fm, engine, wav, tiny or speech")
+        raise ValueError(f"{name}: choose noise, sine, fm, engine, string, impact, texture, wav, tiny or speech")
     if not synth:
         if not tokens or not tokens[0].strip():
             raise ValueError(f"{name}: supply a WAV path or quoted prompt")
@@ -84,7 +93,7 @@ def inline(words, root):
     opts, fx = {}, []
     for token in tokens:
         key, sep, value = token.partition("=")
-        if key in {"db", "ms", "at", "hz", "ratio", "index", "end_index", "seed", "voice"}:
+        if key in CONTROLS:
             if key in opts or not sep or not value:
                 raise ValueError(f"{name}: expected one {key}=VALUE")
             opts[key] = value
@@ -95,21 +104,31 @@ def inline(words, root):
     if "db" in opts:
         layer["gain_db"] = number(opts.pop("db"), -150, 60)
     if synth:
-        ms = number(opts.pop("ms", 250), .1, 60000)
+        ms = number(opts.pop("ms", 250), 1 if kind in PHYSICAL else .1, 60000)
         data = {"kind": kind, "ms": ms}
         if kind != "noise" and "hz" in opts:
             start, _, end = opts.pop("hz").partition(":")
-            data["start_hz"] = number(start, 1, 21000)
+            bounds = (20, 18000) if kind in PHYSICAL else (1, 21000)
+            data["start_hz"] = number(start, *bounds)
             if end:
-                data["end_hz"] = number(end, 1, 21000)
+                if kind == "impact":
+                    raise ValueError(f"{name}: impact needs one fixed hz")
+                data["end_hz"] = number(end, *bounds)
         if kind == "fm":
             for key in ("ratio", "index", "end_index"):
                 if key in opts:
                     data[key] = number(opts.pop(key), .01, 20) if key == "ratio" else number(opts.pop(key), 0, 24)
-        if kind in ("noise", "engine"):
+        for key, bounds in PHYSICAL.get(kind, {}).items():
+            if key in opts:
+                data[key] = number(opts.pop(key), *bounds)
+        if kind == "impact" and "modes" in opts:
+            data["modes"] = [number(v, .05, 100) for v in opts.pop("modes").split(",")]
+            if len(data["modes"]) > 32:
+                raise ValueError(f"{name}: use at most 32 modes")
+        if kind in ("noise", "engine") or kind in PHYSICAL:
             data["seed"] = int(opts.pop("seed", zlib.crc32(name.encode())))
         layer["synth"] = data
-        if not any(f == "fade" or f.startswith("fade=") for f in fx):
+        if kind not in PHYSICAL and not any(f == "fade" or f.startswith("fade=") for f in fx):
             fx.insert(0, f"fade={min(1, ms*.1):g},{ms*.8:g}")
     else:
         if kind == "wav":
@@ -158,8 +177,8 @@ def retime(recipe, section, duration):
                 if fx.startswith("fade="):
                     values = (float(v)*ratio for v in fx[5:].split(","))
                     layer["fx"][i] = "fade="+",".join(map(str, values))
-            # Echo and room tails use real time. Leave a clean edge for the next event.
-            if ratio < 1 and any(f.split("=")[0] in ("delay", "reverb") for f in layer.get("fx", [])):
+            # Effect tails use real time. Leave a clean edge for the next event.
+            if ratio < 1 and any(f.split("=")[0] in ("delay", "reverb", "resonate") for f in layer.get("fx", [])):
                 remaining = start+duration-layer["at"]
                 layer["fx"].extend([f"cut=0,{remaining}", f"fade=0,{min(30,remaining/4)}"])
 
@@ -203,19 +222,7 @@ def load(args):
     marks = recipe.get("markers", {})
     if "markers" in recipe:
         timeline(marks)
-    for layer in by_name.values():
-        at = layer.get("at", 0)
-        if isinstance(at, str):
-            anchor, _, offset = at.partition("+")
-            if anchor in marks:
-                at = marks[anchor] + float(offset or 0)
-            else:
-                try:
-                    at = float(at)
-                except ValueError:
-                    raise ValueError(f"Unknown position {at!r}. Choose a time or marker {list(marks)}") from None
-        if "at" in layer:
-            layer["at"] = number(at, 0, 60000)
+    resolve_positions(by_name, marks)
     if args.charge_ms is not None:
         retime(recipe, "charge", number(args.charge_ms, 400, 6000))
     for name, value in pairs(args.duration):
@@ -230,6 +237,22 @@ def load(args):
     if args.fx:
         recipe.setdefault("fx", []).extend(args.fx)
     return source, recipe, by_name
+
+
+def resolve_positions(by_name, marks):
+    for layer in by_name.values():
+        at = layer.get("at", 0)
+        if isinstance(at, str):
+            anchor, _, offset = at.partition("+")
+            if anchor in marks:
+                at = marks[anchor] + float(offset or 0)
+            else:
+                try:
+                    at = float(at)
+                except ValueError:
+                    raise ValueError(f"Unknown position {at!r}. Choose a time or marker {list(marks)}") from None
+        if "at" in layer:
+            layer["at"] = number(at, 0, 60000)
 
 
 def describe(recipe, layers):

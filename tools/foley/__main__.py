@@ -35,7 +35,7 @@ def arguments(argv):
         if name == "mix":
             cmd.add_argument("input", type=Path, nargs="?", help="optional JSON file, - for stdin or built-in name")
             cmd.add_argument("--layer", action="append", nargs="+", default=[], metavar="TOKEN",
-                             help="NAME SOURCE [options] [effects], repeatable. Sources: noise, sine, fm, engine, "
+                             help="NAME SOURCE [options] [effects], repeatable. Sources: string, impact, texture, noise, sine, fm, engine, "
                                   "wav PATH, tiny PROMPT, speech TEXT. Example: --layer hit sine hz=185:43 ms=240 db=-3")
             cmd.add_argument("--marker", action="append", default=[], metavar="NAME=MS",
                              help="mark a cue boundary and use at=NAME or at=NAME+MS on layers")

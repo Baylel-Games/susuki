@@ -330,10 +330,117 @@ def envelope(x, points):
     return x * np.power(10., np.interp(np.arange(len(x)), times, levels)/20)
 
 
-def synth(kind, ms, start_hz=440, end_hz=None, seed=7, ratio=2, index=2, end_index=None):
-    """Noise, oscillator and FM sweeps, and a simple four-stroke inline four."""
+def _body(t, hz, decay, damping, hardness, modes):
+    """Impulse response of independently damped, usually inharmonic modes."""
+    between(damping, 0, 1)
+    between(hardness, 0, 1)
+    if not isinstance(modes, (list, tuple)) or not 1 <= len(modes) <= 32:
+        raise ValueError("modes needs 1..32 frequency ratios")
+    out = np.zeros_like(t)
+    for ratio in modes:
+        freq = hz * between(ratio, .05, 100)
+        if freq > 21000:
+            continue
+        # Hard contacts excite shorter wavelengths. Higher modes lose energy faster.
+        weight = ratio ** (-1.6 + 1.32*hardness)
+        loss = 6.908*(1 + damping*ratio*.55) / decay
+        out += weight * np.exp(-loss*t) * np.sin(2*np.pi*freq*t)
+    if not np.any(out):
+        raise ValueError("No audible modes. Lower hz or the mode ratios")
+    return out
+
+
+_MODES = (1, 2.71, 5.32, 8.86, 13.34, 18.65)
+
+
+@effect
+def resonate(x, hz=320, decay=180, mix=.35, damping=.45, hardness=.65):
+    """Excite a resonant body with any audio. Keep the dry attack and the ringing tail."""
+    n = between(frames(decay), 2, frames(MAX_MS))
+    between(len(x)+n-1, 1, frames(MAX_MS))
+    between(mix, 0, 1)
+    ir = _body(np.arange(n)/RATE, between(hz, 20, 18000), decay/1000, damping, hardness, _MODES)
+    wet = signal.fftconvolve(x, ir / np.linalg.norm(ir))
+    wet *= mix
+    wet[:len(x)] += (1-mix)*x
+    return wet
+
+
+def _impact(t, hz, rng, *, hardness=.65, damping=.45, modes=_MODES):
+    """Strike a modal body with a short, seeded contact impulse."""
+    response = _body(t, hz, len(t)/RATE, damping, hardness, modes)
+    width = min(len(t), frames(.24 + 3.8*(1-hardness)**2))
+    pulse = np.hanning(width+2)[1:-1] * (1 + .6*rng.standard_normal(width))
+    pulse /= np.linalg.norm(pulse)
+    body = signal.fftconvolve(response, pulse)[:len(t)]
+    body[:width] += pulse * hardness * 1.5
+    return body
+
+
+def _string(t, hz, end, rng, *, position=.18, stiffness=.0003, damping=.35, hardness=.65):
+    """Dispersive string. Tension settles exponentially after release."""
+    between(position, .01, .99)
+    between(stiffness, 0, .02)
+    between(damping, 0, 1)
+    between(hardness, 0, 1)
+    length = len(t)/RATE
+    tau = min(.045, length*.1)
+    cycles = end*t - (hz-end)*tau*np.expm1(-t/tau)
+    out = np.zeros_like(t)
+    for k in range(1, 65):
+        ratio = k*np.sqrt((1 + stiffness*k*k)/(1 + stiffness))
+        if ratio*max(hz, end) > 21000:
+            break
+        # A pluck at a vibration node cannot excite that partial.
+        weight = np.sin(np.pi*k*position) / k**(1.9-1.28*hardness)
+        phase = rng.uniform(-.45, .45)
+        loss = 6.908*(1 + damping*(k-1)**1.18*.38) / length
+        # Truncate inaudible partials early on long strings.
+        n = min(len(t), int(14*RATE/loss)+1)
+        out[:n] += weight*np.sin(2*np.pi*ratio*cycles[:n]+phase)*np.exp(-loss*t[:n])
+    return out
+
+
+def _texture(t, hz, end, rng, *, density=260, grain=14, spread=6):
+    """Irregular overlapping contact bursts, from sparse grit to flowing air."""
+    between(density, 1, 2000)
+    between(spread, 0, 36)
+    width = frames(between(grain, .5, 120))
+    window = np.hanning(width)
+    out = np.zeros_like(t)
+    # Start before zero to avoid an artificial build-up in dense textures.
+    count = max(1, round(density*(len(t)+width)/RATE))
+    starts = rng.integers(1-width, len(t), count)
+    starts[0] = 0
+    for start in starts:
+        f = hz*(end/hz)**(max(0, start)/len(t))
+        f = min(19000, f*2**(rng.uniform(-spread, spread)/12))
+        first, last = max(0, -start), min(width, len(t)-start)
+        phase = rng.uniform(0, 2*np.pi)
+        burst = np.sin(2*np.pi*f/RATE*np.arange(first, last)+phase)
+        out[start+first:start+last] += burst*window[first:last]*rng.uniform(.15, 1)
+    return out
+
+
+def synth(kind, ms, start_hz=440, end_hz=None, seed=7, ratio=2, index=2, end_index=None, **controls):
+    """Generate an exact-length mono source. Physical sources include their own envelopes."""
     t = np.arange(between(frames(ms), 2, frames(MAX_MS)))/RATE
     rng = np.random.default_rng(seed)
+    if kind in ("impact", "string", "texture"):
+        between(ms, 1, MAX_MS)
+        start = between(start_hz, 20, 18000)
+        end = start if end_hz is None else between(end_hz, 20, 18000)
+        if kind == "impact":
+            if end != start:
+                raise ValueError("A resonant impact needs one fixed hz")
+            x = _impact(t, start, rng, **controls)
+        elif kind == "string":
+            x = _string(t, start, end, rng, **controls)
+        else:
+            x = _texture(t, start, end, rng, **controls)
+        return peak(fade(x, min(.12, ms/8), min(ms/4, 8)), -1)
+    if controls:
+        raise ValueError(f"Unknown {kind} controls: {list(controls)}")
     if kind == "noise":
         return rng.uniform(-1, 1, len(t))
     end_hz = start_hz if end_hz is None else end_hz
