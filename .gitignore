@@ -4,5 +4,6 @@
 /web/pkg
 
 /web/img
+/web/.well-known/agent-skills/
 /.wrangler
 /web/rainstrike/

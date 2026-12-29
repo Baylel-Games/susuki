@@ -53,6 +53,7 @@
 <nav class="contents" aria-label="Getting started">
   <b>On this page</b>
   <a href="#setup">Set up Susuki</a>
+  <a href="#skill">Install the skill</a>
   <a href="#verify">Run the checks</a>
   <a href="#starters">Pick a starter</a>
   <a href="#web">Build for the web</a>
@@ -75,6 +76,14 @@ git sparse-checkout set --no-cone '*' '!examples/viraj/**'
 git checkout main</code></pre>
   <p>Run the remaining commands from the repository root. For a full checkout from the start, use <code>git clone https://github.com/Baylel-Games/susuki</code> and <code>cd susuki</code>.</p>
   <p>Using Codex or Claude Code? Have it read <a href="https://github.com/Baylel-Games/susuki/blob/main/AGENTS.md">AGENTS.md</a> before changing files. The <a href="https://github.com/Baylel-Games/susuki/releases/latest">latest stable release</a> has its own source snapshot if you need a pinned version.</p>
+</section>
+<section id="skill">
+  <h2>Install the Susuki skill</h2>
+  <p>The optional <a href="/.well-known/agent-skills/susuki-game-dev/SKILL.md">susuki-game-dev skill</a> helps an agent pick a starter, run the game and check a screenshot. If you already have the repository, you can start with <a href="https://github.com/Baylel-Games/susuki/blob/main/AGENTS.md">AGENTS.md</a>.</p>
+  <p>With Node.js and npm installed, run the command for your agent from your project directory. This downloads the instructions separately from the engine and game assets.</p>
+  <pre><code>npx skills add https://susuki.baylel.games --skill susuki-game-dev -a codex</code></pre>
+  <pre><code>npx skills add https://susuki.baylel.games --skill susuki-game-dev -a claude-code</code></pre>
+  <p>Try asking your agent to give the player 75 seconds to light eight lanterns, test both endings and show the loss screen. The <a href="https://github.com/Baylel-Games/susuki/blob/main/docs/first-game.md">Dusk Run walkthrough</a> shows the edits and expected results.</p>
 </section>
 <section id="verify">
   <h2>Run the checks</h2>

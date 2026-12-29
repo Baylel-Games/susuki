@@ -9,6 +9,7 @@ const origin = "https://susuki.baylel.games";
 const pages = ["/", "/docs/", "/docs/cli/", "/guides/test-a-pixel-art-game/"];
 
 before(async () => {
+  require("./build-docs.js");
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
 });
@@ -48,6 +49,23 @@ test("crawler files list the public pages", async () => {
     assert.ok(sitemap.includes("<loc>" + url + "</loc>"), "sitemap missing " + url);
     assert.ok(llms.includes("(" + url + ")"), "llms.txt missing " + url);
   }
+});
+
+test("the public skill index installs the same files as the GitHub skill", async () => {
+  const base = "/.well-known/agent-skills/";
+  const { skills } = JSON.parse(await get(base + "index.json", "application/json"));
+  const skill = skills.find(s => s.name === "susuki-game-dev");
+  assert.ok(skill?.description);
+  assert.deepEqual(skill.files, ["SKILL.md", "agents/openai.yaml"]);
+  const prefix = base + skill.name + "/";
+  for (const file of skill.files) {
+    const source = readFileSync(path.join(__dirname, "..", "skills", skill.name, file), "utf8");
+    const type = file.endsWith(".md") ? "text/markdown" : "application/yaml";
+    assert.equal(await get(prefix + file, type), source);
+    if (file === "SKILL.md") assert.ok(source.includes("description: " + skill.description));
+  }
+  assert.ok((await get("/docs/")).includes('href="' + prefix + 'SKILL.md"'));
+  assert.ok((await get("/llms.txt", "text/plain")).includes(origin + prefix + "SKILL.md"));
 });
 
 test("release links and WebAssembly setup match the checkout", async () => {

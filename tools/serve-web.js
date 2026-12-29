@@ -5,6 +5,7 @@ const types = {
   ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript",
   ".wasm": "application/wasm", ".json": "application/json", ".mp3": "audio/mpeg",
   ".txt": "text/plain; charset=utf-8", ".xml": "application/xml; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8", ".yaml": "application/yaml",
   ".png": "image/png", ".svg": "image/svg+xml",
 };
 const inside = file => file === root || file.startsWith(root + path.sep);

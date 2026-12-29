@@ -9,7 +9,8 @@ The standard tests run on a CPU. Screenshots and off-screen gameplay need a comp
 
 [Get started](https://susuki.baylel.games/docs/) · [CLI reference](https://susuki.baylel.games/docs/cli/) ·
 [Test a game with Codex or Claude Code](https://susuki.baylel.games/guides/test-a-pixel-art-game/) ·
-[Agent instructions](AGENTS.md) · [Latest release](https://github.com/Baylel-Games/susuki/releases/latest)
+[Agent instructions](AGENTS.md) · [Install the skill](#use-susuki-with-a-coding-agent) ·
+[Latest release](https://github.com/Baylel-Games/susuki/releases/latest)
 
 - **Made to be worked on by coding agents.** Art, levels and games are code and text files, with no editor to click
   through. Every run can be checked without a window: screenshots, video, sound and pass/fail tests from the command
@@ -37,6 +38,27 @@ The standard tests run on a CPU. Screenshots and off-screen gameplay need a comp
 It is a prototype: four starter games, tested on one desktop GPU and in Chrome and Edge on Windows. See "Not done yet" below.
 
 **[Play the demos in your browser: susuki.baylel.games](https://susuki.baylel.games)**
+
+## Use Susuki with a coding agent
+
+Already in a Susuki checkout? Ask your agent to read [AGENTS.md](AGENTS.md) and follow
+[Start a game and test both endings](docs/first-game.md). The example changes one rule,
+captures a screenshot mid-game and checks the win and loss screens.
+
+To give Codex or Claude Code the same workflow in a new project, review the
+[susuki-game-dev skill](skills/susuki-game-dev/SKILL.md) and run one of these commands
+from the project directory with Node.js and npm installed.
+
+```sh
+npx skills add Baylel-Games/susuki --skill susuki-game-dev -a codex
+npx skills add Baylel-Games/susuki --skill susuki-game-dev -a claude-code
+```
+
+The skill supplies instructions. The game still needs a Susuki checkout and Rust.
+Try this request with your agent.
+
+> Make a game called Dusk Run from Lamplighter. Give me 75 seconds to light eight lanterns.
+> Test pause and restart. If a GPU is available, check both endings and show me the loss screen.
 
 ## In a browser
 
