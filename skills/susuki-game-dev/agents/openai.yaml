@@ -1,0 +1,4 @@
+interface:
+  display_name: "Susuki Game Development"
+  short_description: "Build and test 2.5D pixel-art games with Susuki"
+  default_prompt: "Use $susuki-game-dev to build a small lantern-collecting game, test both endings, and capture a screenshot if a GPU is available."

@@ -68,6 +68,9 @@ cargo run --release --example field -- --bench --size 322x182 --frames 300 --vid
 
 ## Start a new game
 
+[Dusk Run](docs/first-game.md) shows how to copy Lamplighter, change the timer and check both endings.
+The [installable skill](skills/susuki-game-dev/SKILL.md) also covers starting outside a Susuki checkout.
+
 1. Copy `examples/field` for a game with fighting, or `examples/lamplighter` for anything else, to `examples/NAME`.
    Cargo finds it by itself: `cargo run --release --example NAME`.
 2. In its `main.rs` change the title and the scenes in `make`. From the field, also change the name given to
@@ -279,6 +282,11 @@ The documentation and crawler files live in `web/` as static files. Preview them
 to check routes, canonical links and the public index files. When adding a guide, link it from
 the docs and update `web/sitemap.xml` and `web/llms.txt`. Keep the top-level `web/404.html` so missing
 paths on Pages return a 404.
+
+Edit the agent skill in `skills/susuki-game-dev/`. The docs build stages its public files and index
+under `web/.well-known/agent-skills/`. Keep its name and description on single lines in the frontmatter.
+`context7.json` selects the documentation directories for Context7. Keep examples runnable from the
+repository root and test the commands on a small checkout when changing them.
 
 A sparse checkout can build the lab. Restore the rally with `git sparse-checkout disable`
 before the full site build. Build both the games and the lab before publishing `web/`.

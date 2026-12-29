@@ -8,6 +8,8 @@ The standard Rust tests run without a GPU. Off-screen gameplay and screenshots n
 
 - [Susuki](https://susuki.baylel.games/) offers browser demos and starter prompts for Codex and Claude Code.
 - [Getting started](https://susuki.baylel.games/docs/) covers prerequisites, a small checkout, starter selection and browser builds.
+- [Susuki game development skill](https://susuki.baylel.games/.well-known/agent-skills/susuki-game-dev/SKILL.md) guides Codex and Claude Code through creating and testing a game.
+- [Start a game and test both endings](https://github.com/Baylel-Games/susuki/blob/main/docs/first-game.md) changes Lamplighter's timer and checks the win and loss screens.
 - [CLI reference](https://susuki.baylel.games/docs/cli/) lists test commands, script behaviour, render flags and output paths.
 - [Testing a pixel-art game](https://susuki.baylel.games/guides/test-a-pixel-art-game/) reproduces a combat check and the same frame at noon and midnight.
 
