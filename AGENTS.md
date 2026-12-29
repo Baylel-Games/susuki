@@ -274,6 +274,15 @@ Only voxels inside the selection change, whatever the code does: the page enforc
 
 ## Browser build
 
+The documentation and crawler files live in `web/` as static files. Preview them with
+`node tools/build-docs.js` and `node tools/serve-web.js`. Run `node --test tools/test-discovery.js`
+to check routes, canonical links and the public index files. When adding a guide, link it from
+the docs and update `web/sitemap.xml` and `web/llms.txt`. Keep the top-level `web/404.html` so missing
+paths on Pages return a 404.
+
+A sparse checkout can build the lab. Restore the rally with `git sparse-checkout disable`
+before the full site build. Build both the games and the lab before publishing `web/`.
+
 ```
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version VERSION    # the wasm-bindgen version in Cargo.lock

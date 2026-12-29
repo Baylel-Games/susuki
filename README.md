@@ -2,9 +2,14 @@
 
 # Susuki
 
-**An agent-friendly game engine for pixel-art games, running on WebGPU.** Susuki draws worlds made of sprite stacks (pixel-art objects built from
-flat slices, so they turn and tilt like 3D while every pixel stays hand-placed) on the GPU, in Rust with `wgpu`.
-The same code runs in a browser tab through WebGPU and as a desktop program.
+**Susuki is an open-source Rust engine for 2.5D pixel-art games on desktop and the web.**
+It renders stacked sprites with `wgpu` so objects can turn and tilt like 3D models. A coding agent such as
+Codex or Claude Code can edit a level, run scripted gameplay checks and inspect a screenshot from the terminal.
+The standard tests run on a CPU. Screenshots and off-screen gameplay need a compatible GPU.
+
+[Get started](https://susuki.baylel.games/docs/) · [CLI reference](https://susuki.baylel.games/docs/cli/) ·
+[Test a game with Codex or Claude Code](https://susuki.baylel.games/guides/test-a-pixel-art-game/) ·
+[Agent instructions](AGENTS.md) · [Latest release](https://github.com/Baylel-Games/susuki/releases/latest)
 
 - **Made to be worked on by coding agents.** Art, levels and games are code and text files, with no editor to click
   through. Every run can be checked without a window: screenshots, video, sound and pass/fail tests from the command
@@ -34,6 +39,10 @@ It is a prototype: four starter games, tested on one desktop GPU and in Chrome a
 **[Play the demos in your browser: susuki.baylel.games](https://susuki.baylel.games)**
 
 ## In a browser
+
+The full site needs the rally assets. After a sparse checkout, run `git sparse-checkout disable`
+first or build only the lab. For a documentation preview without Rust, run `node tools/build-docs.js`
+and `node tools/serve-web.js`, then open `http://localhost:8080/docs/`. Playable demos require the game builds.
 
 ```
 rustup target add wasm32-unknown-unknown
@@ -92,7 +101,14 @@ git sparse-checkout set --no-cone '*' '!examples/viraj/**'
 git checkout main
 ```
 
-`git sparse-checkout disable` fetches the rally too, later.
+`git sparse-checkout disable` fetches the rally too, later. Check your setup from the repository root.
+
+```sh
+cargo test --release --locked
+cargo run --release --locked --example field -- --bench --scene fight-test
+```
+
+The second command checks combat off-screen. The following commands open a game window.
 
 ```
 cargo run --release --example field     # the playable field

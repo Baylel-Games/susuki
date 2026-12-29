@@ -3,7 +3,7 @@
 // One-time setup:  rustup target add wasm32-unknown-unknown   and   cargo install wasm-bindgen-cli --version <the
 // wasm-bindgen version in Cargo.lock>
 const { execFileSync } = require("child_process");
-const fs = require("fs"), path = require("path");
+const path = require("path");
 const root = path.join(__dirname, "..");
 const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit" });
 run("cargo", ["run", "--release", "--", "--pack", "target/web-assets.pack"]);
@@ -13,8 +13,5 @@ for (const game of ["field", "viraj"]) {
 }
 run(process.execPath, ["tools/pack-viraj.js"]);
 run(process.execPath, ["examples/rainstrike/build-web.js", "--site"]);
-fs.mkdirSync(path.join(root, "web/img"), { recursive: true });
-for (const [from, to] of [["docs/logo.svg", "logo.svg"], ["docs/logo.png", "icon.png"], ["docs/social.png", "social.png"], ["docs/field-3.png", "field.png"], ["docs/rainstrike.png", "rainstrike.png"], ["docs/viraj.png", "viraj.png"]]) {
-  fs.copyFileSync(path.join(root, from), path.join(root, "web/img", to));
-}
+require("./build-docs.js");
 console.log("built web/: index.html, play.html, pkg/, img/, rainstrike/");

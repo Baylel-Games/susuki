@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to test a pixel-art game with Codex or Claude Code | Susuki</title>
+<meta name="description" content="Test combat in Susuki and capture frame 342 at noon and on a rainy night. Compare two real screenshots using Rust commands and a GPU without opening a game window.">
+<link rel="canonical" href="https://susuki.baylel.games/guides/test-a-pixel-art-game/">
+<meta property="og:url" content="https://susuki.baylel.games/guides/test-a-pixel-art-game/">
+<meta property="og:title" content="How to test a pixel-art game with Codex or Claude Code | Susuki">
+<meta property="og:description" content="Test combat in Susuki and capture frame 342 at noon and on a rainy night. Compare two real screenshots using Rust commands and a GPU without opening a game window.">
+<meta property="og:type" content="article">
+<meta property="og:image" content="https://susuki.baylel.games/guides/test-a-pixel-art-game/field-night.png">
+<meta property="og:image:width" content="640">
+<meta property="og:image:height" content="360">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/img/icon.png">
+<link rel="stylesheet" href="/site.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "How to test a pixel-art game with Codex or Claude Code | Susuki",
+  "description": "Test combat in Susuki and capture frame 342 at noon and on a rainy night. Compare two real screenshots using Rust commands and a GPU without opening a game window.",
+  "url": "https://susuki.baylel.games/guides/test-a-pixel-art-game/",
+  "inLanguage": "en",
+  "about": {
+    "@type": "SoftwareSourceCode",
+    "name": "Susuki",
+    "url": "https://susuki.baylel.games/",
+    "codeRepository": "https://github.com/Baylel-Games/susuki"
+  },
+  "author": {
+    "@type": "Organization",
+    "name": "Baylel Games",
+    "url": "https://baylel.games/"
+  },
+  "image": "https://susuki.baylel.games/guides/test-a-pixel-art-game/field-night.png"
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<nav class="site-nav wrap" aria-label="Main">
+  <a class="brand" href="/"><img src="/img/icon.png" width="44" height="44" alt="">Susuki</a>
+  <a href="/docs/">Docs</a>
+  <a href="/docs/cli/">CLI</a>
+  <a href="/guides/test-a-pixel-art-game/" aria-current="page">Guide</a>
+  <a href="/lab.html">Lab</a>
+  <a class="github" href="https://github.com/Baylel-Games/susuki">GitHub<span aria-hidden="true"> ↗</span></a>
+</nav>
+<main class="wrap guide" id="main">
+<article class="article">
+<header>
+  <p class="eyebrow"><a href="/docs/">Susuki docs</a> / Walkthrough</p>
+  <h1>How to test a pixel-art game with Codex or Claude Code</h1>
+  <p class="lead">Can you still see the player when it starts raining at night? Run a scripted fight in Susuki, then compare the same moment in Field under two lighting conditions. Your agent can do both from the terminal.</p>
+</header>
+<div class="pair">
+  <figure>
+    <img src="field-noon.png" width="640" height="360" alt="At noon a swordsman fights on the path through green grass below a red shrine gate.">
+    <figcaption>Field / Frame 342 / Clear noon</figcaption>
+  </figure>
+  <figure>
+    <img src="field-night.png" width="640" height="360" alt="In the same frame at midnight, rain crosses the scene and two lanterns light the path.">
+    <figcaption>Field / Frame 342 / Rainy night</figcaption>
+  </figure>
+</div>
+<section id="setup">
+  <p class="eyebrow">01 / Setup</p>
+  <h2>Check the build</h2>
+  <p>Use a machine with Git and a Rust toolchain. The standard tests can run on a CPU. Off-screen rendering still needs a compatible GPU and driver. Browser demos require WebGPU.</p>
+  <pre><code>git clone --depth 1 https://github.com/Baylel-Games/susuki.git
+cd susuki
+cargo test --release --locked</code></pre>
+  <p>This downloads all four examples. For a smaller checkout, see <a href="/docs/#setup">the sparse clone instructions</a>. Have your agent read <a href="https://github.com/Baylel-Games/susuki/blob/main/AGENTS.md">AGENTS.md</a> before it edits a game.</p>
+</section>
+<section id="combat">
+  <p class="eyebrow">02 / Gameplay</p>
+  <h2>Check whether combat still works</h2>
+  <pre><code>cargo run --release --locked --example field -- --bench --scene fight-test</code></pre>
+  <p>The script checks attack range, damage, guarding and other combat rules. Our reference run produced <strong>16 passing checks</strong>. If a check fails, keep the failing line and exit code so the agent can reproduce it. Avoid a frame limit here so the script can finish.</p>
+</section>
+<section id="capture">
+  <p class="eyebrow">03 / Visual check</p>
+  <h2>Capture the same moment in two conditions</h2>
+  <p>Switch back to Field’s normal scripted route by dropping <code>--scene fight-test</code>. Run each command from the repository root. Susuki writes both images under <code>out/</code>.</p>
+  <pre><code>cargo run --release --locked --example field -- --bench --size 640x360 --frames 342 --day 0.5 --rain 0 --fog 0 --shot out/field-noon.png</code></pre>
+  <pre><code>cargo run --release --locked --example field -- --bench --size 640x360 --frames 342 --day 0 --rain 0.7 --fog 0.2 --shot out/field-night.png</code></pre>
+  <p>In both runs the player reached the first stop at frame 201 and landed a hit at frame 297. The two captures show the player below the gate and the controls in the same position. At midnight the lanterns stand out, but the dark fighter blends into the path.</p>
+</section>
+<section id="change">
+  <p class="eyebrow">04 / Try a change</p>
+  <h2>Give your agent a small, verifiable task</h2>
+  <blockquote>Make the player easier to spot in Field during a rainy night. Keep the change local to the game. Save before and after screenshots at frame 342 in both lighting conditions, run the fight test, and show me what changed. Tell me if you cannot render the images.</blockquote>
+  <p>Look at the character outline, the contrast with the path and the visibility of the controls. Keep the frame number fixed for the next run. Use <a href="/docs/cli/#screenshots">the screenshot flags</a> to capture another point on the route.</p>
+  <p class="caption">Reference captures from <a href="https://github.com/Baylel-Games/susuki/tree/d68c1d9093112b049121bd8db80f5a70a1e65a8d">Susuki 0.2.1</a> on Windows with Vulkan. The clone command above uses the current default branch. For the reference version, add <code>--branch v0.2.1</code> to the clone command.</p>
+</section>
+</article>
+</main>
+<footer class="site-footer wrap">
+  <a href="https://baylel.games/susuki/">Made with Susuki</a>
+  <a href="https://github.com/Baylel-Games/susuki/blob/main/AGENTS.md">AGENTS.md</a>
+  <a href="/llms.txt">llms.txt</a>
+  <a href="https://github.com/Baylel-Games/susuki/releases/latest">Latest release</a>
+  <a href="https://github.com/Baylel-Games/susuki#license">License and credits</a>
+</footer>
+</body>
+</html>

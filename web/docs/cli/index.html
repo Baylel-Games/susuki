@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Susuki CLI reference | Gameplay tests, screenshots and browser checks</title>
+<meta name="description" content="Run Susuki games from Cargo, check a scripted fight and capture a specific frame. Learn which commands need a GPU and how to diagnose failures.">
+<link rel="canonical" href="https://susuki.baylel.games/docs/cli/">
+<meta property="og:url" content="https://susuki.baylel.games/docs/cli/">
+<meta property="og:title" content="Susuki CLI reference | Gameplay tests, screenshots and browser checks">
+<meta property="og:description" content="Run Susuki games from Cargo, check a scripted fight and capture a specific frame. Learn which commands need a GPU and how to diagnose failures.">
+<meta property="og:type" content="article">
+<meta property="og:image" content="https://susuki.baylel.games/img/social.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/img/icon.png">
+<link rel="stylesheet" href="/site.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Susuki CLI reference | Gameplay tests, screenshots and browser checks",
+  "description": "Run Susuki games from Cargo, check a scripted fight and capture a specific frame. Learn which commands need a GPU and how to diagnose failures.",
+  "url": "https://susuki.baylel.games/docs/cli/",
+  "inLanguage": "en",
+  "about": {
+    "@type": "SoftwareSourceCode",
+    "name": "Susuki",
+    "url": "https://susuki.baylel.games/",
+    "codeRepository": "https://github.com/Baylel-Games/susuki"
+  },
+  "author": {
+    "@type": "Organization",
+    "name": "Baylel Games",
+    "url": "https://baylel.games/"
+  },
+  "image": "https://susuki.baylel.games/img/social.png"
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<nav class="site-nav wrap" aria-label="Main">
+  <a class="brand" href="/"><img src="/img/icon.png" width="44" height="44" alt="">Susuki</a>
+  <a href="/docs/">Docs</a>
+  <a href="/docs/cli/" aria-current="page">CLI</a>
+  <a href="/guides/test-a-pixel-art-game/">Guide</a>
+  <a href="/lab.html">Lab</a>
+  <a class="github" href="https://github.com/Baylel-Games/susuki">GitHub<span aria-hidden="true"> ↗</span></a>
+</nav>
+<main class="wrap manual" id="main">
+<nav class="contents" aria-label="CLI reference">
+  <b>On this page</b>
+  <a href="#tests">Gameplay checks</a>
+  <a href="#screenshots">Screenshots</a>
+  <a href="#settings">Scene settings</a>
+  <a href="#lab">WebGPU lab</a>
+  <a href="#troubleshooting">Troubleshooting</a>
+</nav>
+<article class="article">
+<header>
+  <p class="eyebrow"><a href="/docs/">Susuki docs</a> / Reference</p>
+  <h1>Susuki CLI commands</h1>
+  <p class="lead">Run commands from the repository root. Cargo passes everything after <code>--</code> to the game. Field, Lamplighter and the lab share the engine’s flags. Rainstrike and Aegean Rally have their own options.</p>
+  <pre><code>cargo run --release --locked --example field -- --help</code></pre>
+</header>
+<section id="tests">
+  <h2>Gameplay checks</h2>
+  <p>Use <code>cargo test --release --locked</code> for standard tests on a CPU-only runner. The commands below use the GPU to render off-screen. They run without a game window.</p>
+  <h3>Test combat in Field</h3>
+  <pre><code>cargo run --release --locked --example field -- --bench --scene fight-test</code></pre>
+  <p>Expect a series of <code>PASS</code> lines for collision, attacks, damage and guarding. On failure, record the exit code and the first <code>FAIL</code> line. Let the script finish so it reaches every check.</p>
+  <h3>Check both endings in Lamplighter</h3>
+  <pre><code>cargo run --release --locked --example lamplighter -- --bench
+cargo run --release --locked --example lamplighter -- --bench --scene late</code></pre>
+  <p>The first run should reach <code>Won</code>. The second deliberately starts too late and should reach <code>Lost</code>. Both tests pass when the results match those expectations.</p>
+  <h3>Test a cutscene</h3>
+  <pre><code>cargo run --release --locked --example lab -- --bench --scene cutscene</code></pre>
+  <p>Checks include cue order, the end of the shot and the state of the game’s actors.</p>
+</section>
+<section id="screenshots">
+  <h2>Capture a specific frame</h2>
+  <p>The normal Field script follows a path through a meadow. A scripted frame lasts 1/60 of a second. Frame numbers start at 1.</p>
+  <pre><code>cargo run --release --locked --example field -- --bench --size 640x360 --frames 342 --shot out/field.png</code></pre>
+  <dl>
+    <dt><code>--frames N</code> and <code>--shot FILE</code></dt>
+    <dd>Stop after N frames and save the last frame as a PNG. A short run can miss checks later in the script.</dd>
+    <dt><code>--shot-frame N</code> and <code>--shot FILE</code></dt>
+    <dd>Save frame N and continue the script. Use this pair when you need both a picture and a complete report.</dd>
+    <dt><code>--size WxH</code> and <code>--shot-scale N</code></dt>
+    <dd>Set the internal picture size, then scale each pixel to a square of N by N pixels in the saved PNG.</dd>
+  </dl>
+  <p>Check <code>out/</code> for the image. Keep the scene, size and frame fixed to compare two builds. See the <a href="/guides/test-a-pixel-art-game/">noon and midnight example</a>.</p>
+</section>
+<section id="settings">
+  <h2>Scene settings</h2>
+  <dl>
+    <dt><code>--day T</code></dt>
+    <dd>Hold the clock at a fraction of a day. Use 0 for midnight and 0.5 for noon.</dd>
+    <dt><code>--rain X</code> and <code>--fog X</code></dt>
+    <dd>Adjust each effect from 0 to 1.</dd>
+    <dt><code>--no-shake</code></dt>
+    <dd>Keep the camera steady when a hit lands.</dd>
+    <dt><code>--scene NAME</code></dt>
+    <dd>Select a game-specific scene. For example, use the tiles scene to inspect ground art and shadows.</dd>
+  </dl>
+  <pre><code>cargo run --release --locked --example field -- --bench --scene tiles --shot out/tiles.png</code></pre>
+</section>
+<section id="lab">
+  <h2>Check browser rendering</h2>
+  <p>After <a href="/docs/#web">building the lab</a>, use a recent Node.js with built-in WebSocket support and an installed Chrome or Edge browser. The runner starts its own local server and a hidden browser.</p>
+  <pre><code>node tools/test-lab.js
+node tools/test-lab.js --only pointer --phone</code></pre>
+  <p>The first command runs all scene variants, pointer checks and motion checks. The second runs the pointer checks with touch emulation. Add <code>--browser edge</code> to use Edge.</p>
+</section>
+<section id="troubleshooting">
+  <h2>Troubleshooting</h2>
+  <dl>
+    <dt>The GPU adapter is unavailable</dt>
+    <dd>Run the standard Rust tests and report which graphics checks could not run. Retry the captures on a machine with a supported adapter and driver.</dd>
+    <dt>The browser build cannot find Viraj</dt>
+    <dd>Restore the rally assets with <code>git sparse-checkout disable</code> or build just the lab.</dd>
+    <dt>The WebAssembly binding versions differ</dt>
+    <dd>Check <code>wasm-bindgen --version</code> against the <code>wasm-bindgen</code> entry in <a href="https://github.com/Baylel-Games/susuki/blob/main/Cargo.lock">Cargo.lock</a>. Install the matching CLI and rebuild.</dd>
+  </dl>
+  <p>For custom games, read the <a href="https://github.com/Baylel-Games/susuki/blob/main/src/app.rs">app implementation</a> and <a href="https://github.com/Baylel-Games/susuki/blob/main/AGENTS.md">agent guide</a>.</p>
+</section>
+</article>
+</main>
+<footer class="site-footer wrap">
+  <a href="https://baylel.games/susuki/">Made with Susuki</a>
+  <a href="https://github.com/Baylel-Games/susuki/blob/main/AGENTS.md">AGENTS.md</a>
+  <a href="/llms.txt">llms.txt</a>
+  <a href="https://github.com/Baylel-Games/susuki/releases/latest">Latest release</a>
+  <a href="https://github.com/Baylel-Games/susuki#license">License and credits</a>
+</footer>
+</body>
+</html>

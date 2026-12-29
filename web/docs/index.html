@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Get started with Susuki | Pixel-art game development in Rust</title>
+<meta name="description" content="Install Susuki, pick a starter game, run a scripted fight and build a WebGPU demo. Includes commands for a small checkout and CPU-only testing.">
+<link rel="canonical" href="https://susuki.baylel.games/docs/">
+<meta property="og:url" content="https://susuki.baylel.games/docs/">
+<meta property="og:title" content="Get started with Susuki | Pixel-art game development in Rust">
+<meta property="og:description" content="Install Susuki, pick a starter game, run a scripted fight and build a WebGPU demo. Includes commands for a small checkout and CPU-only testing.">
+<meta property="og:type" content="article">
+<meta property="og:image" content="https://susuki.baylel.games/img/social.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/img/icon.png">
+<link rel="stylesheet" href="/site.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Get started with Susuki | Pixel-art game development in Rust",
+  "description": "Install Susuki, pick a starter game, run a scripted fight and build a WebGPU demo. Includes commands for a small checkout and CPU-only testing.",
+  "url": "https://susuki.baylel.games/docs/",
+  "inLanguage": "en",
+  "about": {
+    "@type": "SoftwareSourceCode",
+    "name": "Susuki",
+    "url": "https://susuki.baylel.games/",
+    "codeRepository": "https://github.com/Baylel-Games/susuki"
+  },
+  "author": {
+    "@type": "Organization",
+    "name": "Baylel Games",
+    "url": "https://baylel.games/"
+  },
+  "image": "https://susuki.baylel.games/img/social.png"
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<nav class="site-nav wrap" aria-label="Main">
+  <a class="brand" href="/"><img src="/img/icon.png" width="44" height="44" alt="">Susuki</a>
+  <a href="/docs/" aria-current="page">Docs</a>
+  <a href="/docs/cli/">CLI</a>
+  <a href="/guides/test-a-pixel-art-game/">Guide</a>
+  <a href="/lab.html">Lab</a>
+  <a class="github" href="https://github.com/Baylel-Games/susuki">GitHub<span aria-hidden="true"> ↗</span></a>
+</nav>
+<main class="wrap manual" id="main">
+<nav class="contents" aria-label="Getting started">
+  <b>On this page</b>
+  <a href="#setup">Set up Susuki</a>
+  <a href="#verify">Run the checks</a>
+  <a href="#starters">Pick a starter</a>
+  <a href="#web">Build for the web</a>
+  <a href="#resources">Reference material</a>
+</nav>
+<article class="article">
+<header>
+  <p class="eyebrow">Susuki / Documentation</p>
+  <h1>Build your first pixel-art game</h1>
+  <p class="lead">Susuki is an open-source Rust engine for 2.5D pixel-art games. A stack of flat sprites makes a tree, character or car that the camera can turn around. Edit the game in code and run it on desktop or in a WebGPU browser.</p>
+  <div class="actions"><a class="button" href="/#agent">Get a coding agent prompt</a><a href="/docs/cli/">CLI reference</a></div>
+</header>
+<section id="setup">
+  <h2>Set up Susuki</h2>
+  <p>Install <a href="https://git-scm.com/downloads">Git</a> and <a href="https://rustup.rs/">Rust with Cargo</a>. The first build needs network access to download dependencies. The repository includes playable examples and their art.</p>
+  <p>For a small checkout, run these commands in Bash or PowerShell. They leave out the large rally example.</p>
+  <pre><code>git clone --filter=blob:none --no-checkout https://github.com/Baylel-Games/susuki
+cd susuki
+git sparse-checkout set --no-cone '*' '!examples/viraj/**'
+git checkout main</code></pre>
+  <p>Run the remaining commands from the repository root. For a full checkout from the start, use <code>git clone https://github.com/Baylel-Games/susuki</code> and <code>cd susuki</code>.</p>
+  <p>Using Codex or Claude Code? Have it read <a href="https://github.com/Baylel-Games/susuki/blob/main/AGENTS.md">AGENTS.md</a> before changing files. The <a href="https://github.com/Baylel-Games/susuki/releases/latest">latest stable release</a> has its own source snapshot if you need a pinned version.</p>
+</section>
+<section id="verify">
+  <h2>Run the checks</h2>
+  <p><strong>On a CPU-only machine</strong>, run the standard Rust tests. They cover engine behavior, save files and other checks that can run without rendering.</p>
+  <pre><code>cargo test --release --locked</code></pre>
+  <p><strong>With a compatible GPU</strong>, run the scripted combat test. The <code>--bench</code> option renders off-screen, so the game can test a fight without opening a window. A failed check gives the process a nonzero exit code.</p>
+  <pre><code>cargo run --release --locked --example field -- --bench --scene fight-test</code></pre>
+  <p>To play it yourself, run <code>cargo run --release --locked --example field</code>. To review a change with an agent, <a href="/guides/test-a-pixel-art-game/">compare screenshots of the same frame at noon and midnight</a>.</p>
+</section>
+<section id="starters">
+  <h2>Pick a starter game</h2>
+  <p>Copy a starter directory to <code>examples/mygame</code>. Cargo finds its <code>main.rs</code> automatically. Change the window title and scene in that file and put your game rules in the copy.</p>
+  <dl>
+    <dt><a href="https://github.com/Baylel-Games/susuki/tree/main/examples/field">Field</a> · Combat and exploration</dt>
+    <dd>Use its player controller, level file and combat tests. Give <code>SaveStore::new</code> in <code>settings.rs</code> a unique name so the new game has its own saved options.</dd>
+    <dt><a href="https://github.com/Baylel-Games/susuki/tree/main/examples/lamplighter">Lamplighter</a> · A small game without combat</dt>
+    <dd>Light eight lanterns before night falls. Change the second entry in <code>PACKS</code> to the asset directory of your copy. Its win and loss scripts show how to test both endings.</dd>
+    <dt><a href="https://github.com/Baylel-Games/susuki/tree/main/examples/rainstrike">Rainstrike</a> · A brawler with a custom renderer</dt>
+    <dd>Study its camera, harbor districts and ground shader. The game has its own loop and command-line options.</dd>
+    <dt><a href="https://github.com/Baylel-Games/susuki/tree/main/examples/viraj">Aegean Rally</a> · Driving physics</dt>
+    <dd>Use <code>physics.rs</code> and <code>track.rs</code> as references. The rally uses its own game loop and needs the full checkout.</dd>
+  </dl>
+  <p>For a Field or Lamplighter copy, try a first automated run. Update <code>Play::auto</code> to play the new game and <code>Play::report</code> to check its outcome.</p>
+  <pre><code>cargo run --release --locked --example mygame -- --bench</code></pre>
+</section>
+<section id="web">
+  <h2>Build for the web</h2>
+  <p>Install Node.js and the WebAssembly target. Match the CLI version to the <code>wasm-bindgen</code> package in <a href="https://github.com/Baylel-Games/susuki/blob/main/Cargo.lock">Cargo.lock</a>. A WebGPU browser is required to play.</p>
+  <pre><code>rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked</code></pre>
+  <h3>Try the lab with a small checkout</h3>
+  <pre><code>node tools/build-lab.js
+node tools/serve-web.js</code></pre>
+  <p>Visit <code>http://localhost:8080/lab.html</code>. The lab runs small examples of engine features including <a href="/lab.html#tilt">tilted objects</a>, <a href="/lab.html#tiles">tiles</a> and <a href="/lab.html#cutscene">cutscenes</a>. Stop the server with Ctrl+C before starting another.</p>
+  <h3>Build the whole demo site</h3>
+  <p>If you chose the small checkout, run <code>git sparse-checkout disable</code> first to fetch Aegean Rally. Build the games and the lab before serving or uploading the <code>web/</code> directory.</p>
+  <pre><code>node tools/build-web.js
+node tools/build-lab.js
+node tools/serve-web.js</code></pre>
+  <p>Open <code>http://localhost:8080/</code>. To include your own game, wire up its browser entry point and add it to <a href="https://github.com/Baylel-Games/susuki/blob/main/tools/build-web.js">the web build</a>. Copying a starter creates a native example automatically.</p>
+</section>
+<section id="resources">
+  <h2>Reference material</h2>
+  <ul>
+    <li><a href="/docs/cli/">CLI commands</a> for screenshots, testing, weather and the browser lab.</li>
+    <li><a href="https://github.com/Baylel-Games/susuki/blob/main/docs/saves.md">Game saves</a> and <a href="https://github.com/Baylel-Games/susuki/blob/main/docs/cinematics.md">cutscene tracks</a> with implementation examples.</li>
+    <li><a href="https://github.com/Baylel-Games/susuki#how-it-draws">Renderer architecture</a>, <a href="https://github.com/Baylel-Games/susuki/blob/v0.2.1/README.md#what-was-measured">0.2.1 measurements</a> and <a href="https://github.com/Baylel-Games/susuki#not-done-yet">known limits</a>.</li>
+    <li><a href="https://github.com/Baylel-Games/susuki#license">MIT license and asset credits</a>. Keep the separate credits with Aegean Rally’s recorded engine sounds.</li>
+  </ul>
+</section>
+</article>
+</main>
+<footer class="site-footer wrap">
+  <a href="https://baylel.games/susuki/">Made with Susuki</a>
+  <a href="https://github.com/Baylel-Games/susuki/blob/main/AGENTS.md">AGENTS.md</a>
+  <a href="/llms.txt">llms.txt</a>
+  <a href="https://github.com/Baylel-Games/susuki/releases/latest">Latest release</a>
+  <a href="https://github.com/Baylel-Games/susuki#license">License and credits</a>
+</footer>
+</body>
+</html>
