@@ -87,4 +87,4 @@ Co-driver
 
 The British English calls were synthesised offline using Kokoro-82M v1.0
 with the George and Daniel voices and processed for radio playback.
-See examples/viraj/bake_intercom.py for the processing steps.
+See examples/viraj/bake_intercom.rs for the processing steps.

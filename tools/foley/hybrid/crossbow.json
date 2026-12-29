@@ -1,0 +1,19 @@
+{
+  "layers": [
+    {"name":"sear","at":0,"gain_db":-6,"fx":["resonate=640,45,0.27"],"synth":{"kind":"impact","ms":51,"start_hz":1353,"seed":3560936275,"hardness":0.95,"modes":[1,1.67,3.54,5.9]}},
+    {"name":"rail","at":3,"gain_db":-12,"fx":["fade=7,10"],"synth":{"kind":"texture","ms":30,"start_hz":1500,"seed":1499261825,"end_hz":6650,"density":1700,"grain":1.6,"spread":18}},
+    {"name":"crack","at":19,"gain_db":-6,"fx":["fade=1,17.6","highpass=750","lowpass=10400","resonate=844,66,0.27","peak=-1"],"synth":{"kind":"noise","ms":22,"seed":69448500}},
+    {"name":"stock","at":21,"gain_db":0,"fx":["lowpass=1800","drive=4"],"synth":{"kind":"impact","ms":231,"start_hz":97,"seed":1261852256,"hardness":0.73,"damping":0.51,"modes":[1,2.38,4.96,6.1,10.1]}},
+    {"name":"airflow","at":17,"gain_db":-11,"fx":["fade=15,290","highpass=750"],"synth":{"kind":"texture","ms":344,"start_hz":2550,"seed":1874885758,"end_hz":780,"density":2000,"grain":2.3,"spread":18}},
+    {"name":"twist","at":34,"gain_db":-2,"fx":["tremolo=42,0.64,17"],"synth":{"kind":"string","ms":406,"start_hz":188,"seed":686048904,"end_hz":174,"position":0.23,"stiffness":0.00026,"hardness":0.8,"damping":0.28}},
+    {"name":"braid","at":21.8,"gain_db":-1,"fx":["highpass=370","peak=-1"],"synth":{"kind":"string","ms":270,"start_hz":219,"seed":1393782687,"end_hz":185,"position":0.044,"stiffness":0.00074,"hardness":0.98,"damping":0.28}},
+    {"name":"slap","at":43,"gain_db":-4,"fx":["fade=1,23.2","highpass=400","lowpass=6600","resonate=714,80,0.26","peak=-1"],"synth":{"kind":"noise","ms":29,"seed":903924208}},
+    {"name":"limb","at":20,"gain_db":-4,"fx":[],"synth":{"kind":"impact","ms":107,"start_hz":337,"seed":1683845782,"hardness":0.92,"damping":0.43,"modes":[1,1.43,2.11,4.6,7.3]}},
+    {"name":"cord","at":22,"gain_db":1,"fx":["tremolo=32,0.44,15","resonate=278,90,0.075","peak=-1"],"synth":{"kind":"string","ms":438,"start_hz":153,"seed":478852569,"end_hz":138,"position":0.128,"stiffness":0.00037,"hardness":0.78,"damping":0.26}},
+    {"name":"air","at":36,"gain_db":-8,"fx":["fade=14,326","highpass=790","tremolo=90,0.51,25"],"synth":{"kind":"texture","ms":417,"start_hz":3260,"seed":3160455419,"end_hz":1130,"density":1770,"grain":8.5,"spread":11},"envelope":[[0,-6],[32,0],[154,-5],[335,-15]]},
+    {"name":"rebound","at":87,"gain_db":-12,"fx":[],"synth":{"kind":"impact","ms":85,"start_hz":1481,"seed":3717073470,"hardness":0.84}},
+    {"name":"clasp","at":0,"gain_db":0,"fx":["cut=43,220","pitch=-4","highpass=300","fade=0.3,25","peak=-5"],"generate":{"kind":"tiny","text":"A mechanical metal latch clicks shut with a sharp clack.","seed":322}},
+    {"name":"release","at":18,"gain_db":0,"fx":["cut=50,430","pitch=-3","highpass=110","fade=0.4,50","peak=0"],"generate":{"kind":"tiny","text":"A crossbow firing an arrow. A crisp click and a loud bowstring twang.","seed":83}}
+  ],
+  "fx": ["highpass=48","compress=-9,3,1.5,60","drive=1","reverb=544,0.14,18,3900","cut=0,880","fade=0,110","peak=-2"]
+}

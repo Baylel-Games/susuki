@@ -36,6 +36,7 @@ if (process.argv.includes("--zip")) {
   // Always create a fresh archive with index.html at the root and no editor or OS files.
   const archive = path.join(root, "out/rainstrike-web.zip");
   fs.mkdirSync(path.dirname(archive), { recursive: true });
-  run("python3", ["-m", "zipfile", "-c", archive, "index.html", ...assets], out);
+  run("cargo", ["run", "--release", "--locked", "--manifest-path", "tools/foley/Cargo.toml",
+    "--example", "rainstrike-zip", "--", out, archive, "index.html", ...assets]);
   console.log("Upload", archive);
 }
