@@ -1,0 +1,2 @@
+[alias]
+foley = "run --release --locked --target-dir target --manifest-path tools/foley/Cargo.toml --bin susuki-foley --"

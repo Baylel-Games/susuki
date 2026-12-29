@@ -70,9 +70,9 @@ struct Fight {
 }
 
 impl Fight {
-    fn new(game: Game, pilot: Pilot, screen: Screen, settings: Settings) -> Fight {
+    fn new(game: Game, pilot: Pilot, screen: Screen, settings: Settings) -> Result<Fight, String> {
         let foes_at_start = game.actors.iter().filter(|a| a.team != 0).count();
-        Fight { game, pilot, hud: Hud::new(screen, settings), sounds: sounds::Sounds::new(), foes_at_start, quiet: 0.0, seen: 0 }
+        Ok(Fight { game, pilot, hud: Hud::new(screen, settings), sounds: sounds::Sounds::new()?, foes_at_start, quiet: 0.0, seen: 0 })
     }
 
     fn foes(&self) -> usize {
@@ -255,7 +255,7 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
             };
             scene.share_scenery = true;
             let (game, auto) = Game::field(assets, &mut scene, stage)?;
-            let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Auto(auto), first_screen(args), settings(args)));
+            let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Auto(auto), first_screen(args), settings(args))?);
             Ok(Setup { play: Some(play), keep_in: true, scale: 3.0, tilt: 30.0, ..Setup::new(scene) })
         }
         shot if shot.starts_with("reel-") => {
@@ -266,13 +266,13 @@ fn make(args: &Args, assets: &Assets) -> Result<Setup, String> {
             // the music is laid under the whole cut, not under each shot
             let mut quiet = Settings::default();
             quiet.music = 0.0;
-            let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Reel(reel), Screen::Playing, quiet));
+            let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Reel(reel), Screen::Playing, quiet)?);
             Ok(Setup { play: Some(play), keep_in: true, scale: 3.0, tilt: 30.0, ..Setup::new(scene) })
         }
         "fight-test" => {
             let (mut scene, arena) = arena::build(assets, 7)?;
             let (game, dummy) = Game::fight_test(assets, &mut scene, &arena)?;
-            let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Test(Script::new(&arena, dummy)), Screen::Playing, settings(args)));
+            let play: Box<dyn Play> = Box::new(Fight::new(game, Pilot::Test(Script::new(&arena, dummy)), Screen::Playing, settings(args))?);
             Ok(Setup { play: Some(play), ..Setup::new(scene) })
         }
         "tiles" => {

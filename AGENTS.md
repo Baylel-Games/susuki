@@ -24,6 +24,50 @@ cargo run --release --example lab -- --bench --scene cutscene                   
 cargo test --release --example viraj                                    # a game's own tests; also with lamplighter and rainstrike. The rally's take 90 seconds
 ```
 
+## Make sound effects
+
+Run `cargo foley` at the repository root. It builds the Rust authoring CLI separately from the game.
+For a first pass use WAV. No model, Python or external encoder is needed. Ogg Vorbis and FLAC export use FFmpeg.
+Try `cargo foley mix laser --charge-ms 800 -o out/laser.wav --bank out/weapon.wav` for a complete example.
+Play `charge` on windup and `blast` on fire. Keep the two events separate so a cancelled charge stays silent on release.
+
+Build a new sound with one `--layer NAME SOURCE` per component. Start with the transient, body and tail.
+Use `impact` for a struck object, `string` for tension and recoil, and `texture` for irregular contact
+or air. Combine them with noise, sine, FM, engine, WAV, TinyAudio or speech. The `resonate` effect
+adds a vibrating body to any source. No preset registration is needed.
+
+```sh
+cargo foley mix --layer snap noise ms=18 highpass=900 --layer body sine hz=175:46 ms=230 --save out/hit.json -o out/hit.wav --bank out/hit-bank.wav
+cargo foley mix out/hit.json --gain body=3 --layer ring fm at=6 hz=612:395 ms=620 db=-12 reverb=445,0.28 -o out/heavy.wav
+```
+
+Use `--describe` to see the layer names and markers without loading any audio packages. Use `--solo`
+or `--mute` to isolate a layer. Name trigger points with `--marker pull=0 --marker release=500`, place
+a layer with `at=release+5`, then change the windup with `--duration pull=800`. Use `mix -` for JSON on stdin.
+Generated layers reuse dry takes in `out/foley-cache` when only processing or placement changes.
+
+For agent code use the Rust crate at `tools/foley`. See [compare takes](tools/foley/README.md#compare-takes-in-rust).
+`cargo foley audition NAME=recipe.json --takes 3 --bank wav -o out/takes` creates a level-matched
+preview, original masters, editable recipes and a bank. Check `edge_warnings` and listen before choosing a take.
+[Set up TinyAudio](tools/foley/README.md#tinyaudio-setup) only for uncached neural layers.
+
+Read [Foley](tools/foley/README.md). Run `cargo foley effects` for the available operations and defaults.
+Keep source WAVs in the development project. Use `cargo foley inspect FILE.wav` to check lead-in and
+peak level. Pack the edited takes with `cargo foley pack out/hit.wav out/step.wav -o out/fight.ogg`.
+For prepared games place the bank and its adjacent JSON index together under `music/` before baking.
+Load once with `sound::load_bank` or use `sound::decode_bank` for embedded bytes. Play each named clip once
+from `Play::sound` on a confirmed gameplay event. Check a capture with `--bench --wav out/check.wav`
+against the intended hits. To try the bank in Field set `SUSUKI_FOLEY` to its path before starting the game.
+Run `cargo test --release --locked --manifest-path tools/foley/Cargo.toml --all-targets` after changing the tools.
+
+### Check a cutscene
+
+Run `cargo run --release --locked --example other_stag -- --bench --wav out/stag.wav` to check
+[The Other Stag](examples/other_stag/README.md). Expect 900 frames and 19 cues. At 60 fps each frame covers
+735 stereo sample frames at 44.1 kHz. Keep the picture and score on the same sequence clock.
+Use `--bake-art` only to regenerate this example's sprite sheets after editing its models.
+The shared `--bake DIR` prepares a game package. Run `node tools/build-native.js other_stag` to build one.
+
 ## See, hear and test a change
 
 **Use `--bench`: it opens no window.** Without it a game opens one on the user's screen and waits for keys.

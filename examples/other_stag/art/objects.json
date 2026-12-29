@@ -1,0 +1,1846 @@
+{
+  "background": [
+    13,
+    37,
+    62
+  ],
+  "objects": [
+    {
+      "count": 27,
+      "fps": 1,
+      "h": 36,
+      "id": "d_fawn",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/d_fawn.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.5199999809265137,
+        -15
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 112,
+      "w": 112
+    },
+    {
+      "count": 27,
+      "fps": 1,
+      "h": 36,
+      "id": "pool-d_fawn",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-d_fawn.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.5199999809265137,
+        -11
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 112,
+      "w": 112
+    },
+    {
+      "count": 27,
+      "fps": 1,
+      "h": 34,
+      "id": "d_doe",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/d_doe.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.5199999809265137,
+        -15
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 112,
+      "w": 112
+    },
+    {
+      "count": 27,
+      "fps": 1,
+      "h": 34,
+      "id": "pool-d_doe",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-d_doe.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.5199999809265137,
+        -11
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 112,
+      "w": 112
+    },
+    {
+      "count": 28,
+      "fps": 1,
+      "h": 44,
+      "id": "d_head",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/d_head.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.9200000166893005,
+        -1
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 120,
+      "w": 120
+    },
+    {
+      "count": 28,
+      "fps": 1,
+      "h": 44,
+      "id": "pool-d_head",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-d_head.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.9200000166893005,
+        -26
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 120,
+      "w": 120
+    },
+    {
+      "count": 28,
+      "fps": 1,
+      "h": 44,
+      "id": "d_blink",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/d_blink.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.9200000166893005,
+        -1
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 120,
+      "w": 120
+    },
+    {
+      "count": 28,
+      "fps": 1,
+      "h": 44,
+      "id": "pool-d_blink",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-d_blink.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.9200000166893005,
+        -26
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 120,
+      "w": 120
+    },
+    {
+      "count": 28,
+      "fps": 1,
+      "h": 42,
+      "id": "d_lid",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/d_lid.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.9200000166893005,
+        -1
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 120,
+      "w": 120
+    },
+    {
+      "count": 28,
+      "fps": 1,
+      "h": 42,
+      "id": "pool-d_lid",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-d_lid.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.9200000166893005,
+        -26
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 120,
+      "w": 120
+    },
+    {
+      "count": 28,
+      "fps": 1,
+      "h": 44,
+      "id": "d_amber",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/d_amber.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.9200000166893005,
+        -1
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 120,
+      "w": 120
+    },
+    {
+      "count": 28,
+      "fps": 1,
+      "h": 44,
+      "id": "pool-d_amber",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-d_amber.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.9200000166893005,
+        -26
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 120,
+      "w": 120
+    },
+    {
+      "count": 27,
+      "fps": 1,
+      "h": 20,
+      "id": "d_ear",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/d_ear.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.949999988079071,
+        -1
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 26,
+      "w": 26
+    },
+    {
+      "count": 27,
+      "fps": 1,
+      "h": 20,
+      "id": "pool-d_ear",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-d_ear.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.949999988079071,
+        -25
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 26,
+      "w": 26
+    },
+    {
+      "count": 17,
+      "fps": 1,
+      "h": 16,
+      "id": "d_flag",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/d_flag.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.2400000095367432,
+        -3
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 22,
+      "w": 22
+    },
+    {
+      "count": 17,
+      "fps": 1,
+      "h": 16,
+      "id": "pool-d_flag",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-d_flag.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.2400000095367432,
+        -13
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 22,
+      "w": 22
+    },
+    {
+      "count": 21,
+      "fps": 1,
+      "h": 26,
+      "id": "d_neck",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/d_neck.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.2999999523162842,
+        -10
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 32,
+      "w": 32
+    },
+    {
+      "count": 21,
+      "fps": 1,
+      "h": 26,
+      "id": "pool-d_neck",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-d_neck.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.2999999523162842,
+        -10
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 32,
+      "w": 32
+    },
+    {
+      "count": 27,
+      "fps": 1,
+      "h": 22,
+      "id": "d_fore",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/d_fore.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.3200000524520874,
+        -3
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 22,
+      "w": 22
+    },
+    {
+      "count": 27,
+      "fps": 1,
+      "h": 22,
+      "id": "pool-d_fore",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-d_fore.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.3200000524520874,
+        -23
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 22,
+      "w": 22
+    },
+    {
+      "count": 26,
+      "fps": 1,
+      "h": 24,
+      "id": "d_thigh",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/d_thigh.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.399999976158142,
+        -3
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 30,
+      "w": 30
+    },
+    {
+      "count": 26,
+      "fps": 1,
+      "h": 24,
+      "id": "pool-d_thigh",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-d_thigh.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.399999976158142,
+        -22
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 30,
+      "w": 30
+    },
+    {
+      "count": 34,
+      "fps": 1,
+      "h": 18,
+      "id": "d_hock",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/d_hock.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.1299999952316284,
+        -2
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 20,
+      "w": 20
+    },
+    {
+      "count": 34,
+      "fps": 1,
+      "h": 18,
+      "id": "pool-d_hock",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-d_hock.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.1299999952316284,
+        -31
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 20,
+      "w": 20
+    },
+    {
+      "count": 29,
+      "fps": 1,
+      "h": 14,
+      "id": "d_carpus",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/d_carpus.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.1299999952316284,
+        -2
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 14,
+      "w": 14
+    },
+    {
+      "count": 29,
+      "fps": 1,
+      "h": 14,
+      "id": "pool-d_carpus",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-d_carpus.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.1299999952316284,
+        -26
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 14,
+      "w": 14
+    },
+    {
+      "count": 28,
+      "fps": 1,
+      "h": 10,
+      "id": "d_shank",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/d_shank.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.0700000524520874,
+        -1
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 12,
+      "w": 12
+    },
+    {
+      "count": 28,
+      "fps": 1,
+      "h": 10,
+      "id": "pool-d_shank",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-d_shank.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.0700000524520874,
+        -26
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 12,
+      "w": 12
+    },
+    {
+      "count": 7,
+      "fps": 1,
+      "h": 12,
+      "id": "d_hoof",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/d_hoof.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.9100000262260437,
+        -4
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 22,
+      "w": 22
+    },
+    {
+      "count": 7,
+      "fps": 1,
+      "h": 12,
+      "id": "pool-d_hoof",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-d_hoof.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.9100000262260437,
+        -2
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 22,
+      "w": 22
+    },
+    {
+      "count": 51,
+      "fps": 1,
+      "h": 48,
+      "id": "sq_brush",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/sq_brush.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.5199999809265137,
+        -5
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 124,
+      "w": 124
+    },
+    {
+      "count": 51,
+      "fps": 1,
+      "h": 48,
+      "id": "sq_russet",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/sq_russet.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.5199999809265137,
+        -5
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 124,
+      "w": 124
+    },
+    {
+      "count": 26,
+      "fps": 1,
+      "h": 34,
+      "id": "sq_torso",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/sq_torso.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.3300000429153442,
+        -10
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 116,
+      "w": 116
+    },
+    {
+      "count": 30,
+      "fps": 1,
+      "h": 72,
+      "id": "sq_head",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/sq_head.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.8600000143051147,
+        -14
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 90,
+      "w": 90
+    },
+    {
+      "count": 30,
+      "fps": 1,
+      "h": 72,
+      "id": "sq_blink",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/sq_blink.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.8600000143051147,
+        -14
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 90,
+      "w": 90
+    },
+    {
+      "count": 24,
+      "fps": 1,
+      "h": 22,
+      "id": "sq_ear_l",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/sq_ear_l.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.9399999976158142,
+        -2
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 30,
+      "w": 30
+    },
+    {
+      "count": 24,
+      "fps": 1,
+      "h": 22,
+      "id": "sq_ear_r",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/sq_ear_r.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.9399999976158142,
+        -2
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 30,
+      "w": 30
+    },
+    {
+      "count": 19,
+      "fps": 1,
+      "h": 26,
+      "id": "sq_hip",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/sq_hip.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.3200000524520874,
+        -9
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 38,
+      "w": 38
+    },
+    {
+      "count": 17,
+      "fps": 1,
+      "h": 14,
+      "id": "sq_fore",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/sq_fore.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.1299999952316284,
+        -3
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 16,
+      "w": 16
+    },
+    {
+      "count": 16,
+      "fps": 1,
+      "h": 12,
+      "id": "sq_shin",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/sq_shin.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.0700000524520874,
+        -2
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 12,
+      "w": 12
+    },
+    {
+      "count": 6,
+      "fps": 1,
+      "h": 16,
+      "id": "sq_digits",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/sq_digits.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.8999999761581421,
+        0
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 38,
+      "w": 38
+    },
+    {
+      "count": 75,
+      "fps": 1,
+      "h": 84,
+      "id": "oak",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/oak.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        5.0,
+        -2
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 90,
+      "w": 90
+    },
+    {
+      "count": 75,
+      "fps": 1,
+      "h": 84,
+      "id": "pool-oak",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-oak.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        5.0,
+        -72
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 90,
+      "w": 90
+    },
+    {
+      "count": 72,
+      "fps": 1,
+      "h": 66,
+      "id": "beech",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/beech.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        4.400000095367432,
+        -1
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 68,
+      "w": 68
+    },
+    {
+      "count": 72,
+      "fps": 1,
+      "h": 66,
+      "id": "pool-beech",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-beech.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        4.400000095367432,
+        -70
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 68,
+      "w": 68
+    },
+    {
+      "count": 56,
+      "fps": 1,
+      "h": 50,
+      "id": "sapling",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/sapling.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        2.6500000953674316,
+        -1
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 52,
+      "w": 52
+    },
+    {
+      "count": 13,
+      "fps": 1,
+      "h": 44,
+      "id": "canopy",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/canopy.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        3.0999999046325684,
+        1
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 58,
+      "w": 58
+    },
+    {
+      "count": 17,
+      "fps": 1,
+      "h": 50,
+      "id": "bush",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/bush.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        2.4000000953674316,
+        0
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 54,
+      "w": 54
+    },
+    {
+      "count": 17,
+      "fps": 1,
+      "h": 50,
+      "id": "pool-bush",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-bush.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        2.4000000953674316,
+        -16
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 54,
+      "w": 54
+    },
+    {
+      "count": 24,
+      "fps": 1,
+      "h": 66,
+      "id": "fern",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/fern.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.5,
+        0
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 66,
+      "w": 64
+    },
+    {
+      "count": 22,
+      "fps": 1,
+      "h": 30,
+      "id": "reed",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/reed.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.2000000476837158,
+        0
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 32,
+      "w": 32
+    },
+    {
+      "count": 22,
+      "fps": 1,
+      "h": 30,
+      "id": "pool-reed",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-reed.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.2000000476837158,
+        -21
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 32,
+      "w": 32
+    },
+    {
+      "count": 10,
+      "fps": 1,
+      "h": 32,
+      "id": "grass",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/grass.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.2000000476837158,
+        0
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 32,
+      "w": 32
+    },
+    {
+      "count": 20,
+      "fps": 1,
+      "h": 40,
+      "id": "flowers",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/flowers.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.8399999737739563,
+        -1
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 42,
+      "w": 42
+    },
+    {
+      "count": 18,
+      "fps": 1,
+      "h": 30,
+      "id": "bough",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/bough.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        2.4000000953674316,
+        -15
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 162,
+      "w": 162
+    },
+    {
+      "count": 47,
+      "fps": 1,
+      "h": 76,
+      "id": "root",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/root.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.350000023841858,
+        -18
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 218,
+      "w": 218
+    },
+    {
+      "count": 47,
+      "fps": 1,
+      "h": 76,
+      "id": "pool-root",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-root.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.350000023841858,
+        -28
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 218,
+      "w": 218
+    },
+    {
+      "count": 19,
+      "fps": 1,
+      "h": 32,
+      "id": "rock",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/rock.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.2000000476837158,
+        -7
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 44,
+      "w": 44
+    },
+    {
+      "count": 19,
+      "fps": 1,
+      "h": 32,
+      "id": "pool-rock",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-rock.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        1.2000000476837158,
+        -11
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 44,
+      "w": 44
+    },
+    {
+      "count": 30,
+      "fps": 1,
+      "h": 36,
+      "id": "acorn",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/acorn.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.47999998927116394,
+        -13
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 36,
+      "w": 34
+    },
+    {
+      "count": 30,
+      "fps": 1,
+      "h": 36,
+      "id": "pool-acorn",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/pool-acorn.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.47999998927116394,
+        -16
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 36,
+      "w": 34
+    },
+    {
+      "count": 27,
+      "fps": 1,
+      "h": 14,
+      "id": "beam",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/beam.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.3799999952316284,
+        -3
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 14,
+      "w": 14
+    },
+    {
+      "count": 25,
+      "fps": 1,
+      "h": 10,
+      "id": "tine",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/tine.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.3799999952316284,
+        -2
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 10,
+      "w": 10
+    },
+    {
+      "count": 24,
+      "fps": 1,
+      "h": 8,
+      "id": "twig",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/twig.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.3799999952316284,
+        -1
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 8,
+      "w": 8
+    },
+    {
+      "count": 22,
+      "fps": 1,
+      "h": 6,
+      "id": "thread",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/thread.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.3799999952316284,
+        0
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 6,
+      "w": 6
+    },
+    {
+      "count": 3,
+      "fps": 1,
+      "h": 8,
+      "id": "ember",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/ember.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.44999998807907104,
+        -1
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 8,
+      "w": 8
+    },
+    {
+      "count": 5,
+      "fps": 1,
+      "h": 8,
+      "id": "spray",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/spray.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.5400000214576721,
+        -2
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 8,
+      "w": 8
+    },
+    {
+      "count": 2,
+      "fps": 1,
+      "h": 10,
+      "id": "leaf",
+      "lightScale": 1,
+      "loop": 1,
+      "paints": [
+        {
+          "blink": [],
+          "emissive": [],
+          "frames": [
+            "sheets/leaf.png"
+          ],
+          "parts": []
+        }
+      ],
+      "parts": [],
+      "pos": [
+        0.8500000238418579,
+        0
+      ],
+      "rate": 1,
+      "shadowSlice": 0,
+      "view": 20,
+      "w": 20
+    }
+  ],
+  "refs": []
+}

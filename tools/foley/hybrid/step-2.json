@@ -1,0 +1,20 @@
+{
+  "layers": [
+    {"name":"sole-rough","at":0,"gain_db":-12.037448378467445,"fx":["lowpass=660","highpass=80","fade=60,325","peak=-1"],"synth":{"kind":"noise","ms":390,"seed":1708544964}},
+    {"name":"heel","at":34,"gain_db":-7.127156627748279,"fx":[],"synth":{"kind":"impact","ms":149,"start_hz":70.96177030452152,"seed":1372815922,"hardness":0.31,"modes":[1,1.67,2.64,4,8.2]}},
+    {"name":"sole","at":19,"gain_db":-8.643221871531559,"fx":["lowpass=322","fade=29,139"],"synth":{"kind":"texture","ms":172,"start_hz":184.69501860080945,"seed":1597977455,"end_hz":111.78909020575308,"density":1410,"grain":18,"spread":18}},
+    {"name":"scuff","at":22,"gain_db":-11.323545840396521,"fx":["lowpass=1600","highpass=280","tremolo=37,0.6,50","fade=16,248","peak=-1"],"synth":{"kind":"noise","ms":244,"seed":52642361}},
+    {"name":"dirt","at":31,"gain_db":-16.044668790210757,"fx":["highpass=2900","lowpass=11300","fade=20,184","tremolo=104,0.82,65,2"],"synth":{"kind":"noise","ms":255,"seed":697083705}},
+    {"name":"crisp","at":0,"gain_db":-10.753439209017651,"fx":["fade=19,205","highpass=1750","lowpass=14200","peak=-1"],"synth":{"kind":"texture","ms":332,"start_hz":6124.097985184734,"seed":1334427439,"end_hz":3499.4845629627052,"density":306,"grain":1.28,"spread":14},"envelope":[[0,-6],[30,0],[90,-3],[132,-12],[193,-6],[258,0],[310,-3],[401,-14]]},
+    {"name":"skate","at":145,"gain_db":-16.362892701704304,"fx":["fade=27,104","highpass=1380"],"synth":{"kind":"texture","ms":151,"start_hz":4131.335942386528,"seed":1310955570,"end_hz":2624.613422222029,"density":712,"grain":1.6,"spread":15}},
+    {"name":"twig-0","at":16,"gain_db":-20.466839260717755,"fx":[],"synth":{"kind":"impact","ms":20,"start_hz":1215.0988065842728,"seed":1563790719,"hardness":0.89,"damping":0.9}},
+    {"name":"twig-1","at":26,"gain_db":-19.158580082036764,"fx":[],"synth":{"kind":"impact","ms":32,"start_hz":2401.035241810523,"seed":1676192544,"hardness":0.89,"damping":0.9}},
+    {"name":"twig-2","at":61,"gain_db":-17.452490816523163,"fx":[],"synth":{"kind":"impact","ms":33,"start_hz":826.2671884773055,"seed":1255744719,"hardness":0.89,"damping":0.9}},
+    {"name":"twig-3","at":72,"gain_db":-21.850537982052376,"fx":[],"synth":{"kind":"impact","ms":17,"start_hz":3071.7697830450415,"seed":942953785,"hardness":0.89,"damping":0.9}},
+    {"name":"twig-4","at":191,"gain_db":-21.774735689124448,"fx":[],"synth":{"kind":"impact","ms":18,"start_hz":1905.2749287241397,"seed":358900300,"hardness":0.89,"damping":0.9}},
+    {"name":"twig-5","at":213,"gain_db":-19.816472044649732,"fx":[],"synth":{"kind":"impact","ms":28,"start_hz":1399.7938251850821,"seed":613590359,"hardness":0.89,"damping":0.9}},
+    {"name":"twig-6","at":275,"gain_db":-22.33404220924701,"fx":[],"synth":{"kind":"impact","ms":43,"start_hz":1953.8788809875105,"seed":40512,"hardness":0.89,"damping":0.9}},
+    {"name":"crunch","at":0,"gain_db":0,"fx":["cut=1043,1371","highpass=90","compress=-21,3,0.2,32","fade=3,47","peak=0"],"generate":{"kind":"tiny","text":"Footsteps crunching through dry fallen leaves, close up.","seed":43}}
+  ],
+  "fx": ["highpass=58","compress=-12,2.4,1.8,66","reverb=340,0.077,11,3300","cut=0,412","fade=1,72","peak=-3","gain=-6"]
+}

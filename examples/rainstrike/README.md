@@ -52,12 +52,12 @@ node tools/serve-web.js
 
 Open [Rainstrike](http://127.0.0.1:8080/rainstrike/) in a WebGPU browser. Click or press a key to enable audio.
 
-For a standalone build, run `node examples/rainstrike/build-web.js`. Add `--zip` with Python 3 installed to create `out/rainstrike-web.zip`. Serve the contents of `out/rainstrike-web/` together over HTTPS or localhost. Set the WASM content type to `application/wasm`. The URLs work under a subdirectory.
+For a standalone build, run `node examples/rainstrike/build-web.js`. Add `--zip` to create `out/rainstrike-web.zip`. Serve the contents of `out/rainstrike-web/` together over HTTPS or localhost. Set the WASM content type to `application/wasm`. The URLs work under a subdirectory.
 
 ## Change the game
 
 - [city.rs](city.rs) places the six districts and sets their camera angles. [quay.wgsl](quay.wgsl) draws the wet streets and water using Susuki’s lighting pass.
 - [combat.rs](combat.rs) handles attack timing, parries, throws and enemy turns. [feedback.rs](feedback.rs) controls the impact effects.
 - [fighters.js](fighters.js) builds the stacked poses and paired throws. After editing the generators, run `node examples/rainstrike/art.js` to rebuild the sheets.
-- [sound.rs](sound.rs) plays the soundtrack and effects through the Susuki mixer. Run `python3 examples/rainstrike/foley.py` with NumPy and SciPy to regenerate the short effects.
+- [sound.rs](sound.rs) plays the soundtrack and effects through the Susuki mixer. Run `cargo run --release --manifest-path tools/foley/Cargo.toml --example rainstrike-foley -- examples/rainstrike/audio` to regenerate the short effects.
 - On macOS, `bash examples/rainstrike/package-mac.sh` creates a locally signed app.

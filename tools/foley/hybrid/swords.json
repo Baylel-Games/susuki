@@ -1,0 +1,14 @@
+{
+  "layers": [
+    {"name":"bite","at":0,"gain_db":0,"fx":["fade=1,32.8","highpass=860","lowpass=13900","resonate=1670,88,0.28","peak=-1"],"synth":{"kind":"noise","ms":41,"seed":2179348766}},
+    {"name":"friction","at":18,"gain_db":0,"fx":["fade=1,63.2","highpass=3350","lowpass=15640","resonate=1800,125,0.27","peak=-5"],"synth":{"kind":"noise","ms":79,"seed":302782475}},
+    {"name":"hilt","at":2,"gain_db":0,"fx":[],"synth":{"kind":"impact","ms":113,"start_hz":218,"seed":116416977,"hardness":0.81,"modes":[1,1.76,3.8,5.9,8.2,12]}},
+    {"name":"tang","at":1,"gain_db":-9,"fx":["tremolo=37,0.35,7"],"synth":{"kind":"impact","ms":423,"start_hz":622,"seed":2762275602,"hardness":0.99,"damping":0.36,"modes":[1,2.73,5.66,9.15,13.3]}},
+    {"name":"blade","at":2,"gain_db":-15,"fx":["tremolo=22,0.42,8"],"synth":{"kind":"impact","ms":1067,"start_hz":1586,"seed":561775080,"hardness":0.98,"damping":0.19,"modes":[1,1.017,1.46,2.81,5.63]}},
+    {"name":"slide","at":12,"gain_db":-5,"fx":["highpass=2300","fade=11,133","peak=-1"],"synth":{"kind":"texture","ms":183,"start_hz":5300,"seed":1928326754,"end_hz":2300,"density":1980,"grain":3.3,"spread":11}},
+    {"name":"ring","at":22,"gain_db":-18,"fx":[],"synth":{"kind":"impact","ms":1090,"start_hz":2700,"seed":2413622646,"hardness":0.97,"damping":0.12,"modes":[1,1.011,1.9,3.2]}},
+    {"name":"glance","at":43,"gain_db":-11,"fx":[],"synth":{"kind":"impact","ms":402,"start_hz":742,"seed":1244323826,"hardness":0.99,"damping":0.2,"modes":[1,2.88,4.27,8.61]}},
+    {"name":"contact","at":2,"gain_db":0,"fx":["cut=4832,5280","pitch=-5","highpass=350","fade=0.3,110","peak=0"],"generate":{"kind":"tiny","text":"Two steel swords clash with a sharp metallic clang and a ringing sound.","seed":21}}
+  ],
+  "fx": ["highpass=120","eq=2550,-2.5","compress=-12,2.6,4,50","reverb=720,0.18,19,4600","cut=0,1060","fade=0,135","peak=-2"]
+}

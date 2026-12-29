@@ -1,0 +1,42 @@
+[package]
+name = "susuki-foley"
+version = "0.3.1"
+edition = "2021"
+license = "MIT"
+publish = false
+default-run = "susuki-foley"
+
+[dependencies]
+anyhow = "1"
+bytemuck = "1"
+clap = { version = "4.6", features = ["derive"] }
+crc32fast = "1"
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
+libloading = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.11"
+tempfile = "3"
+ureq = "3"
+
+[dev-dependencies]
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Media_Core","Media_SpeechSynthesis", "Storage_Streams", "Foundation_Collections"] }
+
+[[example]]
+name = "rainstrike-foley"
+path = "../../examples/rainstrike/foley.rs"
+
+[[example]]
+name = "viraj-intercom"
+path = "../../examples/viraj/bake_intercom.rs"
+
+[[example]]
+name = "viraj-engines"
+path = "../../examples/viraj/design/audio/bake.rs"
+
+[[example]]
+name = "rainstrike-zip"
+path = "../../examples/rainstrike/web_zip.rs"
