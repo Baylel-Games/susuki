@@ -26,6 +26,11 @@ cargo test --release --example viraj                                    # a game
 
 ## Make sound effects
 
+For a charged weapon, run `python tools/foley mix laser --charge-ms 800 --gain sub=3 --bank out/weapon.ogg`.
+This writes ready-to-play `charge` and `blast` clips in a bank with an index. Add `-o out/shot.wav` for
+a preview from the same render. Use `mix laser --describe` to see the layer names without loading any
+audio dependencies. The same `--gain`, `--solo`, `--mute` and `--bank` flags work with JSON recipes.
+
 Read [Foley](tools/foley/README.md). Run `python tools/foley effects` for the available operations and defaults.
 Keep source WAVs in the development project. Use `python tools/foley inspect FILE.wav` to check lead-in and
 peak level. Pack the edited takes with `python tools/foley pack out/hit.wav out/step.wav -o out/fight.ogg`.

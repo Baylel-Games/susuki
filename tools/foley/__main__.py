@@ -4,11 +4,7 @@ import json
 from pathlib import Path
 import sys
 
-try:
-    import assets
-    import dsp
-except ImportError as err:
-    sys.exit(f"{err}. Install with python -m pip install -r tools/foley/requirements.txt")
+import recipes
 
 
 def arguments(argv):
@@ -21,7 +17,7 @@ def arguments(argv):
         ("generate", "TinyAudio-MF sound effects (optional CPU model)"),
         ("speak", "Pocket TTS English dialogue (optional CPU model)"),
         ("process", "edit a WAV, preserving the original"),
-        ("mix", "render a layered JSON recipe"),
+        ("mix", "render a JSON recipe or the built-in laser preset"),
         ("pack", "bundle named WAVs into one indexed game bank"),
         ("demo", "build the field showcase bank without models"),
     ]:
@@ -37,6 +33,11 @@ def arguments(argv):
         if name in ("process", "mix"):
             cmd.add_argument("input", type=Path)
         if name == "mix":
+            cmd.add_argument("--describe", action="store_true", help="list layers and markers without rendering")
+            cmd.add_argument("--gain", action="append", default=[], metavar="NAME=DB",
+                             help="change a layer by this many dB (repeatable)")
+            cmd.add_argument("--charge-ms", type=float, help="laser windup in ms (400 to 6000)")
+            cmd.add_argument("--bank", type=Path, help="directly pack named marker sections into this file")
             cmd.add_argument("--solo", action="append", default=[], help="include this layer (repeatable)")
             cmd.add_argument("--mute", action="append", default=[], help="skip this layer (repeatable)")
             cmd.add_argument("--stems", type=Path, help="directory for aligned float WAVs before master FX")
@@ -46,7 +47,7 @@ def arguments(argv):
         if name not in ("pack", "demo"):
             cmd.add_argument("--fx", nargs="+", default=[], metavar="EFFECT",
                              help="ordered chain, e.g. trim highpass=70 fade=1,20 peak=-2")
-        cmd.add_argument("-o", "--out", type=Path, required=True, help="output .wav, .ogg or .flac")
+        cmd.add_argument("-o", "--out", type=Path, required=name != "mix", help="output .wav, .ogg or .flac")
         cmd.add_argument("--quality", type=int, choices=range(11), default=4, metavar="0..10",
                          help="Ogg Vorbis quality (default 4)")
         cmd.add_argument("--force", action="store_true", help="replace existing outputs")
@@ -54,6 +55,20 @@ def arguments(argv):
 
 
 def run(args):
+    if args.action == "mix":
+        if args.describe:
+            yield recipes.describe(args)
+            return
+        if not (args.out or args.bank):
+            raise ValueError("Provide -o for a mixdown, --bank for a game bank, or both")
+    try:
+        import assets
+        import dsp
+    except ImportError as err:
+        raise RuntimeError(f"{err}. Install with python -m pip install -r tools/foley/requirements.txt") from err
+    if args.action == "effects":
+        print(*dsp.catalog(), sep="\n")
+        return
     if args.action == "inspect":
         for path in args.files:
             yield {"path": str(path), **dsp.stats(dsp.read(path))}
@@ -85,26 +100,39 @@ def run(args):
         audio, info = assets.pack(showcase.sounds())
     else:
         if args.action == "mix":
-            recipe = json.loads(args.input.read_text(encoding="utf-8"))
-            if not isinstance(recipe, dict) or not isinstance(recipe.get("layers"), list):
-                raise ValueError("A mix needs a layers array")
+            source, recipe, _ = recipes.load(args)
         else:
-            recipe = {"layers": [{"file": args.input.name}]}
-        root = args.input.parent
+            source = args.input
+            recipe = {"layers": [{"file": source.name}]}
+        root = source.parent
         inputs = [root/layer["file"] for layer in recipe["layers"]
                   if isinstance(layer, dict) and "file" in layer]
-        assets.preflight(path, args.force, [args.input, *inputs])
+        inputs.append(source)
+        if path:
+            assets.preflight(path, args.force, inputs)
+            inputs.extend([path, assets.index_path(path)])
         info = {"input": str(args.input), "recipe": recipe, "fx": args.fx}
         if args.action == "mix":
+            if args.bank:
+                assets.preflight(args.bank, args.force, inputs)
+                inputs.extend([args.bank, assets.index_path(args.bank)])
             stems = {}
             mix = assets.render(recipe, root, solo=args.solo, mute=args.mute, stems=stems)
             audio = dsp.apply(mix, args.fx)
             info.update(solo=args.solo, mute=args.mute)
             info["tracks"] = {name: {"start_frame": start, **dsp.stats(x)}
                               for name, (start, x) in stems.items()}
-            assets.export_parts(path, audio, stems, recipe.get("markers"),
+            markers = recipe.get("markers")
+            if args.bank:
+                cuts = assets.sections(markers, len(audio))
+                bank, index = assets.pack((name, audio[start:end]) for name, (start, end) in cuts.items())
+            assets.export_parts(audio, stems, markers,
                                 stem_dir=args.stems, split_dir=args.split,
-                                force=args.force, inputs=[args.input, *inputs])
+                                force=args.force, inputs=inputs)
+            if args.bank:
+                yield assets.save(args.bank, bank, index, args.quality)
+                if not path:
+                    return
         else:
             audio = dsp.apply(assets.render(recipe, root), args.fx)
     yield assets.save(path, audio, info, args.quality)
@@ -112,11 +140,8 @@ def run(args):
 
 if __name__ == "__main__":
     args = arguments(sys.argv[1:])
-    if args.action == "effects":
-        print(*dsp.catalog(), sep="\n")
-    else:
-        try:
-            for result in run(args):
-                print(json.dumps(result, allow_nan=False), flush=True)
-        except (ValueError, OSError, RuntimeError, TypeError, KeyError, ImportError) as err:
-            sys.exit(f"foley: {err}")
+    try:
+        for result in run(args):
+            print(json.dumps(result, allow_nan=False), flush=True)
+    except (ValueError, OSError, RuntimeError, TypeError, KeyError, ImportError) as err:
+        sys.exit(f"foley: {err}")

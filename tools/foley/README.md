@@ -5,6 +5,21 @@ It uses the existing Rust mixer. The neural models, Python and FFmpeg stay on th
 
 ## Build a charged laser
 
+For a game-ready bank, set the windup in milliseconds and adjust any named layer in dB. This command
+builds the whole effect in one pass. It needs Python with the processing packages below and FFmpeg.
+
+```sh
+python tools/foley mix laser --charge-ms 800 --gain sub=3 --bank out/weapon.ogg
+```
+
+Add `-o out/preview.wav` to hear the full sequence from the same render. `--charge-ms` accepts
+400–6000 ms and defaults to 1600. It changes the windup and moves the firing event. The blast keeps
+its pitch and duration. `--gain` adds a relative dB change and can be repeated.
+
+Run `python tools/foley mix laser --describe` to see the controls as JSON using only standard Python.
+Replace `laser` with a recipe path for other sounds. Layer selection, gain adjustments and direct
+bank export are generic. Bank export needs named markers. The charge control is specific to the laser.
+
 [The laser recipe](laser.json) uses 20 procedural layers. A relay accelerates under two rising coils.
 The charge drops out just before a sharp arc, descending beam and bass impact fire together at 1.6 s.
 The noise, sparks and reflected beam decay independently. No recordings or models are needed.

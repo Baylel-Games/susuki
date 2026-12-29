@@ -119,6 +119,33 @@ class Foley(unittest.TestCase):
         self.assertIn("parry", index["clips"])
         self.assertLess(dsp.stats(audio)["peak_dbfs"], -2)
 
+    def test_preset_introspection_needs_no_dependencies(self):
+        tool = Path(__file__).parent.resolve()
+        def describe(*args):
+            output = subprocess.check_output([sys.executable, "-S", str(tool), "mix", "laser",
+                                              "--describe", *args])
+            return json.loads(output)
+        default = describe()
+        tuned = describe("--gain", "sub=3", "--charge-ms", "800")
+        self.assertEqual(default["markers_ms"]["blast"], 1600)
+        self.assertEqual(tuned["layers"]["sub"]["gain_db"], default["layers"]["sub"]["gain_db"]+3)
+        for name in ("arc", "sub", "beam", "echo"):
+            self.assertEqual(default["layers"][name]["at_ms"]-tuned["layers"][name]["at_ms"], 800)
+        self.assertEqual(default, describe())
+
+    def test_short_preset_packs_both_cues_in_one_run(self):
+        tool = Path(__file__).parent.resolve()
+        bank = self.root/"weapon.wav"
+        result = subprocess.check_output([sys.executable, str(tool), "mix", "laser",
+                                          "--charge-ms", "800", "--gain", "sub=3", "--bank", str(bank)])
+        index = json.loads(result)
+        self.assertEqual(index["clips"]["charge"][1], dsp.frames(800))
+        start, length = index["clips"]["blast"]
+        samples = wavfile.read(bank)[1]
+        self.assertLess(np.flatnonzero(np.abs(samples[start:start+length]) > 300)[0], dsp.frames(1))
+        self.assertNotIn("recipe", index)
+        self.assertEqual(len(list(self.root.iterdir())), 2)
+
     def test_solo_mute_gain_and_envelope_use_local_time(self):
         wavfile.write(self.root/"tap.wav", dsp.RATE, self.tick.astype(np.float32))
         recipe = {"layers": [
@@ -165,7 +192,7 @@ class Foley(unittest.TestCase):
         target = self.root/"tap.wav"
         wavfile.write(target, dsp.RATE, self.tick)
         with self.assertRaisesRegex(ValueError, "overwrite input"):
-            assets.export_parts(self.root/"master.wav", self.tick,
+            assets.export_parts(self.tick,
                                 {"a": (0, self.tick), "tap": (0, self.tick)}, None,
                                 stem_dir=self.root, split_dir=None, force=True, inputs=[target])
         self.assertFalse((self.root/"a.wav").exists())

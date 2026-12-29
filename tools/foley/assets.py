@@ -82,10 +82,10 @@ def sections(markers, length):
     return {name: (at, end) for (at, name), end in zip(starts, ends)}
 
 
-def export_parts(path, audio, stems, markers, *, stem_dir, split_dir, force, inputs):
+def export_parts(audio, stems, markers, *, stem_dir, split_dir, force, inputs):
     """Preflight every destination first, including aliases of an input or of the master."""
     parts = {}
-    reserved = [*inputs, path, index_path(path)]
+    reserved = list(inputs)
 
     def reserve(target, part):
         preflight(target, force, reserved)
