@@ -49,7 +49,7 @@ class TinyAudio:
         tokens = self.tokenizer.encode(text).ids
         if len(tokens) > self.length:
             raise ValueError(f"Shorten prompt to {self.length} tokens including special tokens")
-        ids = np.zeros((1, self.length), dtype=np.int64)
+        ids = np.full((1, self.length), self.tokenizer.token_to_id("<|padding|>"), dtype=np.int64)
         ids[0, :len(tokens)] = tokens
         mask = np.zeros_like(ids)
         mask[0, :len(tokens)] = 1
@@ -82,6 +82,5 @@ class Pocket:
 
     def render(self, text, seed):
         self.torch.manual_seed(seed)
-        with self.torch.inference_mode():
-            audio = self.model.generate_audio(self.voice, text)
+        audio = self.model.generate_audio(self.voice, text)
         return self.model.sample_rate, audio.cpu().numpy().reshape(-1)

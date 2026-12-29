@@ -30,17 +30,11 @@ jobs:
         env:
           SOURCE: ${{ matrix.source }}
           HF_HUB_DISABLE_XET: "1"
-        working-directory: tools/foley
         run: |
-          python - <<'PY'
-          import os, numpy as np
-          import sources
-          if os.environ['SOURCE'] == 'tiny':
-              model = sources.TinyAudio()
-              rate, x = model.render("A single footstep on crunchy dry leaves.", 85)
-          else:
-              model = sources.Pocket("alba")
-              rate, x = model.render("The bridge is out. Take the forest road.", 85)
-          print(model.info, rate, x.shape, np.max(np.abs(x)), np.std(x))
-          assert len(x) > rate // 2 and np.isfinite(x).all() and np.std(x) > .0001
-          PY
+          if [ "$SOURCE" = tiny ]; then
+            python tools/foley generate "A single footstep on crunchy dry leaves." --seed 85 -o out/raw.wav
+          else
+            python tools/foley speak "The bridge is out. Take the forest road." --seed 85 -o out/raw.wav
+          fi
+          python tools/foley process out/raw.wav --fx trim highpass=70 fade=1,20 peak=-2 -o out/game.wav
+          python tools/foley inspect out/game.wav
