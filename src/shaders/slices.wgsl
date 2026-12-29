@@ -3,6 +3,38 @@
 //   info    r = height (slice index + 1, plus altitude), g = flags (see below)
 //   depth   how far the slice is raised, so a higher slice always wins: no sorting anywhere
 //
+// Resolve each texel, not just its origin. Rows, spans and unindexed
+// rectangles can all cross the layer boundary.
+fn atlas_texel(at: vec2<i32>) -> vec4<f32> {
+  let height = i32(textureDimensions(atlas, 0).y);
+  let page = at.y / height;
+  return textureLoad(atlas, vec2<i32>(at.x, at.y - page * height), page, 0);
+}
+
+// For indexed objects each channel holds one palette index. Palette row 0
+// restores the original RGBA, including transparency and emission codes.
+fn read_slice(origin: vec2<u32>, width: u32, cell: vec2<i32>) -> vec4<f32> {
+  if ((origin.x & 32768u) == 0u) {
+    return atlas_texel(vec2<i32>(origin) + cell);
+  }
+  let bank = ((origin.x >> 13u) & 3u) | ((origin.y >> 12u) & 12u);
+  let start = (origin.x & 8191u) + ((origin.y & 16383u) << 13u);
+  var pixel = u32(cell.y) * width + u32(cell.x);
+  // Odd origins store the occupied horizontal span for each logical row.
+  if ((start & 1u) != 0u) {
+    let line = start + u32(cell.y);
+    let uv = vec2<i32>(i32(line & 8191u), i32(line >> 13u));
+    let span = vec4<u32>(atlas_texel(uv) * 255.0 + vec4<f32>(0.5));
+    let x = u32(cell.x);
+    if (x < span.x || x >= span.x + span.y) { return vec4<f32>(0.0); }
+    pixel = span.z + (span.w << 8u) + x - span.x;
+  }
+  let texel = start + pixel / 4u;
+  let at = vec2<i32>(i32(texel & 8191u), i32(texel >> 13u));
+  let code = atlas_texel(at)[pixel & 3u];
+  return textureLoad(atlas, vec2<i32>(i32(bank)*256 + i32(code * 255.0 + 0.5), 0), 0, 0);
+}
+
 // The slice pixel under a screen pixel is found exactly the way the skill's JavaScript renderer finds it:
 // from the pixel centre, un-squash, un-rotate, floor. That keeps the look pixel for pixel.
 //
@@ -24,7 +56,7 @@ struct Globals {
   blink: array<vec4<f32>, 128>,   // two per lamp: (off colour 0..255, on share), (period, phase, 0, 0)
 }
 @group(0) @binding(0) var<uniform> g: Globals;
-@group(0) @binding(1) var atlas: texture_2d<f32>;
+@group(0) @binding(1) var atlas: texture_2d_array<f32>;
 
 // info.g flags
 const LAMP: u32 = 4u;      // glows: stays full bright and casts a halo
@@ -199,7 +231,7 @@ fn slice_texel(in: Varying) -> vec4<f32> {
   let s = vec2<f32>(e.x * in.centre.z + ey * in.centre.w, -e.x * in.centre.w + ey * in.centre.z);
   let local = vec2<i32>(floor(s)) - in.misc.xy;
   if (local.x < 0 || local.y < 0 || local.x >= i32(in.rect.z) || local.y >= i32(in.rect.w)) { discard; }
-  let texel = textureLoad(atlas, vec2<i32>(in.rect.xy) + local, 0);
+  let texel = read_slice(in.rect.xy, in.rect.z, local);
   let code = u32(texel.a * 255.0 + 0.5);
   if (code == 0u) { discard; }
   if (in.hides != 0u) {

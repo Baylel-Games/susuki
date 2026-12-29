@@ -21,7 +21,7 @@
 use crate::assets::Assets;
 use crate::collide::{Collider, Shape};
 use crate::effects::Effects;
-use crate::scene::{Light, Meadow, Motion, Object, Scene, Weather, Wind};
+use crate::scene::{Light, LightingPreset, Meadow, Motion, Object, Scene, Weather, Wind};
 use crate::tiles::TileLayer;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
@@ -50,6 +50,9 @@ fn is_upright(rot: &[f32; 2]) -> bool {
 }
 fn is_zero(v: &f32) -> bool {
     *v == 0.0
+}
+fn is_neutral(preset: &LightingPreset) -> bool {
+    *preset == LightingPreset::NEUTRAL
 }
 
 impl Wall {
@@ -85,6 +88,9 @@ pub struct Level {
     pub day: Option<f32>,
     #[serde(default)]
     pub day_secs: f32,
+    /// Optional colour adjustment layered on the day cycle.
+    #[serde(default, skip_serializing_if = "is_neutral")]
+    pub lighting: LightingPreset,
     #[serde(default)]
     pub lights: Vec<Light>,
     #[serde(default)]
@@ -135,6 +141,7 @@ impl Level {
             meadow: scene.meadow,
             day: scene.day,
             day_secs: scene.day_secs,
+            lighting: scene.lighting,
             lights: scene.lights.clone(),
             weather: scene.weather,
             tiles: scene.tiles.as_ref().and_then(TileLayer::of),
@@ -209,11 +216,34 @@ impl Level {
         scene.meadow = self.meadow;
         scene.focus = self.focus;
         (scene.day, scene.day_secs) = (self.day, self.day_secs);
+        scene.lighting = self.lighting;
         scene.lights = self.lights.clone();
         scene.weather = self.weather;
         scene.tiles = self.tiles.as_ref().map(TileLayer::map).transpose()?;
         scene.shadow_edge = self.shadow_edge;
         scene.update(0.0);
         Ok(scene)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn level_lighting_round_trip() {
+        let level = Level::load(Path::new("levels/tiles.json")).unwrap();
+        assert_eq!(level.lighting, LightingPreset::NEUTRAL);
+        assert!(!serde_json::to_string(&level).unwrap().contains("\"lighting\""));
+
+        let assets = crate::assets::load(Path::new("assets"), None).unwrap();
+        let mut scene = level.scene(&assets).unwrap();
+        scene.lighting = LightingPreset::GOLDEN_HOUR;
+        let encoded = serde_json::to_string(&Level::from_scene(&scene, &assets)).unwrap();
+        let again = Level::parse(&encoded).unwrap().scene(&assets).unwrap();
+        assert_eq!(again.lighting, scene.lighting);
+        assert_eq!(again.sky(), scene.sky());
+        let partial: LightingPreset = serde_json::from_str(r#"{"ambient":0.8}"#).unwrap();
+        assert_eq!(partial, LightingPreset { ambient: 0.8, ..LightingPreset::NEUTRAL });
     }
 }

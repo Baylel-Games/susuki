@@ -224,7 +224,7 @@ fn fs_slab(in: SlabVarying) -> SlabTargets {
   var found = false;
   let most = i32(in.rect.z + in.rect.w) + 2;
   for (var n = 0; n < most; n++) {
-    texel = textureLoad(atlas, vec2<i32>(in.rect.xy) + cell - cell_lo, 0);
+    texel = read_slice(in.rect.xy, in.rect.z, cell - cell_lo);
     if (texel.a * 255.0 >= 0.5) { found = true; break; }
     // the heights at which the line leaves this slice pixel sideways
     var hx = -2e9;

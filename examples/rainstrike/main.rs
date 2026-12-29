@@ -1,14 +1,15 @@
 //! Rainstrike, a six-district harbor brawler built with Susuki sprite stacks.
 //! Run with `cargo run --release --example rainstrike`. Append `-- --bench`
 //! to render the districts, menu and a scripted fight without opening a window.
+//! Use `--bake DIR` to prepare release art and `--prepared DIR --bench` to test it.
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, path::Path, sync::Arc};
 use susuki::{
     app,
-    assets::{self, Assets},
+    assets::Assets,
     render::{self, Renderer},
     scene::{Camera, Options},
 };
@@ -29,6 +30,7 @@ use city::{Game, V};
 use combat::Command;
 const SIZE: (u32, u32) = (640, 360);
 const VIEW: V = [SIZE.0 as f32, SIZE.1 as f32];
+const ART: &str = "examples/rainstrike/art";
 #[cfg(not(target_arch = "wasm32"))]
 fn art() -> PathBuf {
     let local = std::env::current_exe()
@@ -39,7 +41,7 @@ fn art() -> PathBuf {
     if local.is_dir() {
         local
     } else {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/rainstrike/art")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(ART)
     }
 }
 fn gpu() -> wgpu::Instance {
@@ -154,9 +156,7 @@ impl App {
     }
 }
 #[cfg(target_arch = "wasm32")]
-fn main() {
-    web::run();
-}
+fn main() {}
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         #[cfg(target_arch = "wasm32")]
@@ -447,10 +447,32 @@ fn paint(
     r.draw(&globals, &objects, &sprites, &fx, view.map(|v| (v, false)));
 }
 #[cfg(not(target_arch = "wasm32"))]
-fn main() {
-    let a = assets::load(&art(), None).unwrap();
+fn main() -> Result<(), String> {
+    let mut args = std::env::args().skip(1).peekable();
+    let folder = match args.peek().map(String::as_str) {
+        Some("--bake") => {
+            args.next();
+            let out = args.next().ok_or("--bake needs an output directory")?;
+            let mut assets = susuki::assets::load(&art(), None)?;
+            // A release can be built on a different computer from the one playing it.
+            assets.dirs = vec![PathBuf::from(ART)];
+            return susuki::prepared::bake(assets, &[], Path::new(&out));
+        }
+        Some("--prepared") => {
+            args.next();
+            Some(PathBuf::from(args.next().ok_or("--prepared needs a directory")?))
+        }
+        Some("--source-assets") => {
+            args.next();
+            None
+        }
+        _ => std::env::current_exe().ok().map(|exe| exe.with_extension("susuki")).filter(|p| p.is_dir()),
+    };
+    let a = match folder {
+        Some(dir) => susuki::prepared::load(&dir, &[Path::new(ART)])?,
+        None => susuki::assets::load(&art(), None)?,
+    };
     let mut g = Game::new(&a);
-    let mut args = std::env::args().skip(1);
     if matches!(args.next().as_deref(), Some("--preview" | "--bench")) {
         let out = PathBuf::from(
             args.next()
@@ -553,10 +575,10 @@ fn main() {
         }
         assert!(shot.is_some(), "the scripted fight never reached the kick");
         println!("Rainstrike preview saved in {}", out.display());
-        return;
+        return Ok(());
     }
     EventLoop::new()
         .unwrap()
         .run_app(&mut App::new(a, g))
-        .unwrap();
+        .map_err(|e| e.to_string())
 }

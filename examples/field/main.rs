@@ -289,8 +289,11 @@ fn main() {
     app::main("field", &help, &|_| true, &make);
 }
 
-/// In a browser: the assets and the level come in one pack, which tools/build-web.js writes before it builds this.
 #[cfg(target_arch = "wasm32")]
-fn main() {
-    app::web("field", include_bytes!("../../target/web-assets.pack"), &make);
+fn main() {}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn run(loader: susuki::prepared::PreparedLoader) {
+    app::web_prepared(&["assets"], "field", loader, &make);
 }

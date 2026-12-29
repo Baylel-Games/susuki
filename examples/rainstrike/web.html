@@ -26,6 +26,7 @@ h1 span { color:#ff4353; }
 </div>
 <script type="module">
 import { gpuProblem, watchStart } from "./gpu.js?v=__BUILD_ID__";
+import { loadPrepared } from "./prepared.js?v=__BUILD_ID__";
 const game = document.querySelector("#game");
 const boot = document.querySelector("#boot");
 const status = document.querySelector("#status");
@@ -63,8 +64,12 @@ if (location.protocol === "file:" || !window.isSecureContext) {
 } else {
   started = watchStart(fail);
   try {
-    const { default: init } = await import("./rainstrike.js?v=__BUILD_ID__");
-    await init({module_or_path:"./rainstrike_bg.wasm?v=__BUILD_ID__"});
+    const wasmModule = await import("./rainstrike.js?v=__BUILD_ID__");
+    await wasmModule.default({module_or_path:"./rainstrike_bg.wasm?v=__BUILD_ID__"});
+    const loader = await loadPrepared("./rainstrike.art.json", wasmModule.PreparedLoader, fraction => {
+      status.textContent = "Loading the harbor… " + Math.round(100 * fraction) + "%";
+    });
+    wasmModule.run(loader);
   } catch (error) {
     fail(error);
   }
