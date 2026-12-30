@@ -20,6 +20,17 @@ fn pictures(assets: &Assets) -> Vec<Vec<u8>> {
     for name in ["mixed", "see-through"] {
         let mut scene = stacks::build(name, assets).unwrap().scene;
         let [x, y] = scene.focus;
+        if name == "mixed" {
+            // Exercise the integrated GPU's decoded ground cover against plain RGBA.
+            for dx in [90., 125., 160.] {
+                scene.objects.push(Object {
+                    def: assets.def("grass@1.6").unwrap(),
+                    pos: [x + dx, y + 170.],
+                    turn: 0.41,
+                    ..Object::default()
+                });
+            }
+        }
         // A rigid shadow caster outside the shared runs and two animated
         // copies of one model inside the runs. All sit in the foreground.
         scene.objects.push(Object {
@@ -73,6 +84,27 @@ fn pictures(assets: &Assets) -> Vec<Vec<u8>> {
             let pixels = renderer.read_picture();
             assert_eq!(pixels.len(), (SIZE.0 * SIZE.1 * 4) as usize);
             assert!(pixels.chunks_exact(4).any(|p| p[..3] == [255, 190, 96]), "no lantern in {name}, tilt {tilt}");
+            if name == "see-through" && tilt == 62. {
+                // A stale flag can hide the edge of the half-transparent maple after the camera
+                // moves. Two equally wrong atlas renders would pass the comparison below.
+                let plain = app::globals(assets, &scene, &camera, true, false);
+                renderer.set_extras(&extras);
+                renderer.draw(&plain, &slices, &solid, &fx, None);
+                let no_outline = renderer.read_picture();
+                for (x, y) in [(205, 184), (205, 185), (206, 186), (207, 187), (207, 188)] {
+                    let green = (y * SIZE.0 as usize + x) * 4 + 1;
+                    assert!(pixels[green] < no_outline[green], "missing maple outline at ({x}, {y})");
+                }
+                for repeat in 1..=8 {
+                    renderer.set_extras(&extras);
+                    renderer.draw(&globals, &slices, &solid, &fx, None);
+                    let again = renderer.read_picture();
+                    if let Some(at) = pixels.chunks_exact(4).zip(again.chunks_exact(4)).position(|(a, b)| a != b) {
+                        let width = SIZE.0 as usize;
+                        panic!("transparent redraw {repeat} changed pixel ({}, {})", at % width, at / width);
+                    }
+                }
+            }
             frames.push(pixels);
         }
     }

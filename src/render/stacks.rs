@@ -1,11 +1,13 @@
 //! Rebuild the visible model table in draw order. Compare the packed layers
 //! with the resident GPU table so changes to assets, tilt or order are safe.
 use super::{Instance, Pod, Zeroable};
+use crate::assets::{Assets, ATLAS_PAGE_ROWS, ATLAS_W};
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
 use wgpu::util::DeviceExt;
 
-const BLOCK: u32 = 16;
+// Keep common 17–20 layer grass stacks in a single placement.
+const BLOCK: u32 = 20;
 /// Runs of shared scenery in one frame. Each costs a draw call, so a scene that mixes its objects finely stops here
 /// and draws the rest the ordinary way.
 pub(crate) const MAX_RUNS: usize = 256;
@@ -32,6 +34,8 @@ struct Run {
     before: u32,
     /// Its first placement; it goes on to the next run's.
     first: u32,
+    /// Omit trailing quads unused by every placement in this run.
+    quads: u32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -94,7 +98,7 @@ impl Batch {
         emit: impl FnOnce(&mut Vec<Instance>),
     ) {
         if self.runs.last().is_none_or(|r| r.before as usize != before) {
-            self.runs.push(Run { before: before as u32, first: self.placements.len() as u32 });
+            self.runs.push(Run { before: before as u32, first: self.placements.len() as u32, quads: 0 });
         }
         let (mut first, mut count) = *self.models.entry(model).or_insert_with(|| {
             let start = self.layers.len() as u32;
@@ -109,6 +113,8 @@ impl Batch {
             (start, scratch.len() as u32)
         });
         let (s, c) = (angle as f64).sin_cos();
+        let run = self.runs.last_mut().unwrap();
+        run.quads = run.quads.max(count.min(BLOCK));
         self.slices += count as usize;
         while count != 0 {
             let n = count.min(BLOCK);
@@ -160,6 +166,92 @@ impl Batch {
     }
 }
 
+/// From original slice rectangle to its decoded RGBA origin. Only the shared
+/// model table uses these addresses. Ordinary draws and release packs are unchanged.
+pub(super) type Direct = HashMap<[u32; 4], [u32; 2]>;
+
+/// Integrated GPUs can sample the common tufts with one fetch instead of
+/// looking up a row span, an index and a palette colour for every fragment.
+pub(super) fn ground_cover(assets: &Assets, room: u32) -> (Direct, Vec<u8>) {
+    // At most 1 MiB, appended to a single page. Bound packing work even for
+    // games with large rosters, and leave all other slices in their original form.
+    let rows = room.min(ATLAS_PAGE_ROWS.saturating_sub(assets.atlas_h)).min(32);
+    if rows == 0 || assets.atlas_layers() != 1 {
+        return Default::default();
+    }
+    let mut rects = Direct::new();
+    let mut slices = Vec::new();
+    'models: for def in &assets.defs {
+        if def.sway <= 0.5 || def.solid.is_some() || !def.parts.is_empty() || def.bob.is_some() {
+            continue;
+        }
+        for s in def.paints.iter().flat_map(|p| &p.frames).flat_map(|f| &f.slices) {
+            if s.w == 0 || s.h == 0 || s.x & 0x8000 == 0 || u32::from(s.h) > rows {
+                continue;
+            }
+            let key = [s.x, s.y, s.w, s.h].map(u32::from);
+            if rects.insert(key, [0; 2]).is_none() {
+                slices.push((key, s));
+            }
+            if slices.len() == 1024 { break 'models; }
+        }
+    }
+    let sizes: Vec<_> = slices.iter().map(|(r, _)| [r[2], r[3]]).collect();
+    let Ok((places, used)) = crate::assets::pack(&sizes, ATLAS_W) else { return Default::default() };
+    let mut bytes = vec![0; (ATLAS_W * used.min(rows) * 4) as usize];
+    for ((key, slice), [x, y]) in slices.into_iter().zip(places) {
+        if y + key[3] > rows {
+            rects.remove(&key);
+            continue;
+        }
+        rects.insert(key, [x, assets.atlas_h + y]);
+        for j in 0..slice.h {
+            for i in 0..slice.w {
+                let Some(pixel) = assets.slice_pixel(slice, i, j) else { return Default::default() };
+                let at = (((y + u32::from(j)) * ATLAS_W + x + u32::from(i)) * 4) as usize;
+                bytes[at..at + 4].copy_from_slice(&pixel);
+            }
+        }
+    }
+    (rects, bytes)
+}
+
+#[cfg(test)]
+#[test]
+fn ground_cover_matches_the_packed_pixels_and_fits_the_upload_budget() {
+    let mut assets = crate::assets::load(std::path::Path::new("assets"), None).unwrap();
+    assert_eq!(ground_cover(&assets, 0), Default::default());
+    for room in [1, 32, 8192] {
+        let (map, data) = ground_cover(&assets, room);
+        assert!(data.len() <= (room.min(32) * ATLAS_W * 4) as usize);
+        assert_eq!(data.len() % (ATLAS_W as usize * 4), 0);
+        if room >= 32 {
+            let grass = &assets.defs[assets.def("grass").unwrap()];
+            for s in &grass.paints[0].frames[0].slices {
+                if s.w > 0 && s.x & 0x8000 != 0 {
+                    assert!(map.contains_key(&[s.x, s.y, s.w, s.h].map(u32::from)));
+                }
+            }
+            assert!(!map.is_empty());
+        }
+        for ([x, y, w, h], [u, v]) in map {
+            let s = crate::assets::Slice { x: x as u16, y: y as u16, w: w as u16, h: h as u16, ..Default::default() };
+            assert!(u + w <= ATLAS_W && v >= assets.atlas_h);
+            for j in 0..h {
+                for i in 0..w {
+                    let at = (((v - assets.atlas_h + j) * ATLAS_W + u + i) * 4) as usize;
+                    assert_eq!(&data[at..at + 4], &assets.slice_pixel(&s, i as u16, j as u16).unwrap());
+                }
+            }
+        }
+    }
+    // Keep the 192 MiB page cap and never change layer boundaries.
+    assets.atlas_h = ATLAS_PAGE_ROWS;
+    assert_eq!(ground_cover(&assets, 8192), Default::default());
+    assets.atlas_h = 8192;
+    assert_eq!(ground_cover(&assets, 8192), Default::default());
+}
+
 pub(super) struct Gpu {
     indices: wgpu::Buffer,
     pipeline: wgpu::RenderPipeline,
@@ -169,6 +261,7 @@ pub(super) struct Gpu {
     count: u32,
     runs: Vec<Run>,
     resident: Vec<u8>,
+    upload: Vec<Layer>,
     pub uploaded: usize,
 }
 impl Gpu {
@@ -231,10 +324,11 @@ impl Gpu {
             count: 0,
             runs: Vec::new(),
             resident: Vec::new(),
+            upload: Vec::new(),
             uploaded: 0,
         }
     }
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, batch: &Batch) {
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, batch: &Batch, direct: &Direct) {
         self.uploaded = 0;
         self.count = batch.placements.len() as u32;
         self.runs.clone_from(&batch.runs);
@@ -281,7 +375,19 @@ impl Gpu {
         // The only writer of this buffer is prepare. A larger allocation
         // necessarily misses, since the resident bytes fit the old buffer.
         if self.resident != layers {
-            queue.write_buffer(&self.data.as_ref().unwrap().0, 0, layers);
+            let buffer = &self.data.as_ref().unwrap().0;
+            if direct.is_empty() {
+                queue.write_buffer(buffer, 0, layers);
+            } else {
+                // Remap the model table only when it changes, never per placement.
+                self.upload.clone_from(&batch.layers);
+                for layer in &mut self.upload {
+                    if let Some(at) = direct.get(&layer.rect) {
+                        layer.rect[..2].copy_from_slice(at);
+                    }
+                }
+                queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.upload));
+            }
             self.resident.clear();
             self.resident.extend_from_slice(layers);
             self.uploaded += layers.len();
@@ -304,7 +410,7 @@ impl Gpu {
             pass.set_bind_group(1, &self.data.as_ref().unwrap().1, &[]);
             pass.set_vertex_buffer(0, self.placements.as_ref().unwrap().slice(..));
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
-            pass.draw_indexed(0..6 * BLOCK, 0, run.first..end);
+            pass.draw_indexed(0..6 * run.quads, 0, run.first..end);
         }
         ordinary(pass, done, slices);
         self.runs.clear();

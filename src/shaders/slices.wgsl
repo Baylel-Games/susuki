@@ -7,6 +7,8 @@
 // rectangles can all cross the layer boundary.
 fn atlas_texel(at: vec2<i32>) -> vec4<f32> {
   let height = i32(textureDimensions(atlas, 0).y);
+  // Nearly all lookups stay on the first page. Avoid dividing for every row and index.
+  if (at.y < height) { return textureLoad(atlas, at, 0, 0); }
   let page = at.y / height;
   return textureLoad(atlas, vec2<i32>(at.x, at.y - page * height), page, 0);
 }
@@ -196,7 +198,12 @@ fn stand(vi: u32, in: Instance) -> Varying {
     }
   }
   let corner = vec2<f32>(f32(vi & 1u), f32((vi >> 1u) & 1u));
-  let r = mix(lo, hi, corner);
+  // Small unscaled tufts are drawn by the thousands. At >= 1/2 vertical scale
+  // 1/8 texel still leaves at least 1/16 screen pixel for raster rounding.
+  // Keep the full safety margin for shallow cameras and scaled instances.
+  let tight = in.ltd.w < 0.0 && (in.misc.w & 32768) == 0 && squash >= 0.5;
+  let inset = vec2<f32>(select(0.0, 0.875, tight));
+  let r = mix(lo + inset, hi - inset, corner);
   let s = c + vec2<f32>(r.x * quad.x - r.y * quad.y, (r.x * quad.y + r.y * quad.x) * squash);
 
   var out: Varying;

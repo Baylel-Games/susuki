@@ -293,6 +293,7 @@ pub struct Renderer {
     slices: wgpu::RenderPipeline,
     slices_layout: wgpu::BindGroupLayout,
     stacks: Option<stacks::Gpu>,
+    direct: stacks::Direct,
     shadows: Option<shadows::Shadows>,
     /// Solid sprites then effects, each with room for `.1` instances.
     sprite_buffers: [(wgpu::Buffer, usize); 2],
@@ -540,7 +541,7 @@ impl Renderer {
 
     /// Supply custom ground and colour functions for the light pass, as in shaders/default.wgsl.
     pub fn with_lighting(
-        _adapter: &wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue, assets: &Assets, window_format: Option<wgpu::TextureFormat>, size: (u32, u32),
+        adapter: &wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue, assets: &Assets, window_format: Option<wgpu::TextureFormat>, size: (u32, u32),
         lighting: &str,
     ) -> Result<Self, String> {
         let max_size = device.limits().max_texture_dimension_2d;
@@ -697,22 +698,34 @@ impl Renderer {
         let light_st = ["fs_light_st", "fs_light_fx_st"].map(|entry| lit(entry, entry));
         let blit = window_format.map(|f| full_screen(&device, "blit", &blit_layout, &blit_module, "fs", f));
 
-        let atlas = device.create_texture_with_data(
-            &queue,
-            &wgpu::TextureDescriptor {
-                label: Some("atlas"),
-                size: wgpu::Extent3d { width: ATLAS_W, height: rows, depth_or_array_layers: layers },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            &assets.atlas,
+        let (direct, extra) = if adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu {
+            stacks::ground_cover(assets, max_size - rows)
+        } else {
+            Default::default()
+        };
+        let extra_rows = extra.len() as u32 / (4 * ATLAS_W);
+        let atlas = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("atlas"),
+            size: wgpu::Extent3d { width: ATLAS_W, height: rows + extra_rows, depth_or_array_layers: layers },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        // Upload one page at a time, keeping staging allocations bounded for large packs.
+        let upload = |z, y, height, bytes: &[u8]| queue.write_texture(
+            wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: 0, y, z }, ..atlas.as_image_copy() },
+            bytes,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * ATLAS_W), rows_per_image: Some(height) },
+            wgpu::Extent3d { width: ATLAS_W, height, depth_or_array_layers: 1 },
         );
+        for (page, data) in assets.atlas.chunks_exact((4 * ATLAS_W * rows) as usize).enumerate() {
+            upload(page as u32, 0, rows, data);
+        }
+        if extra_rows > 0 { upload(0, rows, extra_rows, &extra); }
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
             size: std::mem::size_of::<Globals>() as u64,
@@ -788,6 +801,7 @@ impl Renderer {
             slices,
             slices_layout,
             stacks: None,
+            direct,
             shadows: None,
             sprite_buffers,
             sprites_bind,
@@ -1014,7 +1028,7 @@ impl Renderer {
             self.stacks = Some(stacks::Gpu::new(&self.device, &self.slices_layout));
         }
         if let Some(stacks) = &mut self.stacks {
-            stacks.prepare(&self.device, &self.queue, &extras.batch);
+            stacks.prepare(&self.device, &self.queue, &extras.batch, &self.direct);
         }
         if extras.slabs.is_empty() && extras.see_through.is_empty() && extras.sprites.is_empty() {
             self.extras = [0; 3];

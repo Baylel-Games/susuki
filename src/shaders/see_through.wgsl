@@ -14,6 +14,9 @@
 fn st_info_at(p: vec2<i32>) -> vec2<u32> {
   let size = vec2<i32>(textureDimensions(st_info_tex));
   if (p.x < 0 || p.y < 0 || p.x >= size.x || p.y >= size.y) { return vec2<u32>(0u); }
+  // Alpha owns coverage. On DX12 we have seen old height/flags survive at cleared
+  // pixels after a camera change. They must not suppress a neighbour's outline.
+  if (textureLoad(st_colour_tex, p, 0).a == 0.0) { return vec2<u32>(0u); }
   return textureLoad(st_info_tex, p, 0).rg;
 }
 // The height the lighting compares with: of the see-through thing at a pixel or of the solid one, whichever is higher.

@@ -17,7 +17,7 @@ use std::{io::Cursor, path::{Path, PathBuf}};
 pub const ATLAS_W: u32 = 8192;
 // Cap a single RGBA page at 192 MiB, independent of the number of
 // animation frames loaded by the current game mode.
-const ATLAS_PAGE_ROWS: u32 = 192 * 1024 * 1024 / (4 * ATLAS_W);
+pub(crate) const ATLAS_PAGE_ROWS: u32 = 192 * 1024 * 1024 / (4 * ATLAS_W);
 // Only indexed origins spend the high two row bits on their palette bank.
 // Allow up to 1 GiB overall so a large reference bake can span extra layers.
 const INDEX_ROWS: u32 = 1 << 14;
