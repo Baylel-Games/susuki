@@ -129,3 +129,83 @@ fn compact_stacks_match_rgba_pixels_across_render_passes() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a GPU; select an integrated adapter to exercise sparse ground cover"]
+fn dense_ground_cover_matches_ordinary_slices() {
+    use susuki::scene::{Pusher, Scene, Wind};
+
+    let assets = assets::load(Path::new("assets"), None).unwrap();
+    let grass = ["grass", "grass@1.3", "grass@1.6"].map(|name| assets.def(name).unwrap());
+    for def in grass {
+        for paint in &assets.defs[def].paints {
+            assert!(paint.frames[0].slices.iter().any(|s| s.w > 0 && s.x & 0x8000 != 0));
+        }
+    }
+
+    // Keep all 3,000 tufts in a single shared run. Overlap different paints
+    // at identical positions and angles so draw order decides exact depth ties.
+    let objects = (0..3000).map(|i| {
+        let spot = if i % 10 == 1 { i - 1 } else { i };
+        let x = (spot % 60) as f32 - 29.5;
+        let y = (spot / 60) as f32 - 24.5;
+        Object {
+            def: grass[spot / 3 % 3],
+            paint: i % 3,
+            pos: [500.0 + x * 5.25, 500.0 + y * 5.25],
+            turn: (spot * 3049 % 8191) as f32 * (std::f32::consts::TAU / 8191.0),
+            ..Object::default()
+        }
+    }).collect();
+    let mut scene = Scene::new(objects, [1000.0; 2], None, Default::default());
+    scene.share_scenery = true;
+    scene.regrid();
+    scene.wind = Wind { dir: [0.83, -0.57], strength: 0.78, ..Wind::default() };
+    scene.pushers = vec![
+        Pusher { pos: [492.0, 511.0], radius: 45.0, strength: 1.0 },
+        Pusher { pos: [528.5, 489.0], radius: 38.0, strength: 0.65 },
+    ];
+
+    let mut renderer = app::headless(&assets, SIZE).unwrap();
+    let (mut slices, mut extras) = (Vec::new(), Extras::default());
+    // Reuse the same renderer across a normal-tilt fallback, a larger target
+    // and a smaller one. Odd dimensions exercise partial blocks and row strides.
+    for (size, tilt, angle, time, top_first) in [
+        (SIZE, 30.0, 0.0, 0.0, true),
+        (SIZE, 30.0, 0.37, 0.57, true),
+        (SIZE, app::default_tilt(), -0.31, 1.1, true),
+        ((997, 571), 30.0, -0.81, 1.7, false),
+        ((511, 307), 30.0, 1.03, 2.4, true),
+    ] {
+        renderer.resize(size);
+        let (squash, spacing) = app::tilted(tilt);
+        let camera = Camera {
+            center: [500.0; 2], angle, view: [size.0 as f32, size.1 as f32], squash, shake: [2.0, -3.0],
+        };
+        let opts = Options { spacing, top_first };
+        scene.time = time;
+        scene.pushers[0].pos[0] = 492.0 + time * 14.0;
+        let globals = app::globals(&assets, &scene, &camera, true, true);
+
+        assert_eq!(scene.emit(&assets, &camera, &opts, &mut slices), 3000);
+        let ordinary = slices.len();
+        renderer.draw(&globals, &slices, &[], &[], None);
+        let expected = renderer.read_picture();
+        assert_eq!(expected.len(), (size.0 * size.1 * 4) as usize);
+        assert!(expected.chunks_exact(4).any(|pixel| pixel != &expected[..4]), "empty grass frame");
+
+        assert_eq!(scene.emit_with(&assets, &camera, &opts, &mut slices, &mut extras), 3000);
+        assert!(slices.is_empty());
+        assert_eq!((extras.shared_runs(), extras.shared().0), (1, ordinary));
+        renderer.set_extras(&extras);
+        renderer.draw(&globals, &slices, &[], &[], None);
+        let actual = renderer.read_picture();
+        assert_eq!(actual.len(), expected.len());
+        let mut changes = expected.chunks_exact(4).zip(actual.chunks_exact(4)).enumerate().filter(|(_, (a, b))| a != b);
+        if let Some((at, (a, b))) = changes.next() {
+            let width = size.0 as usize;
+            panic!("grass {size:?}, tilt {tilt}, angle {angle}, time {time}: {} changed pixels, first at ({}, {}): {a:?} vs {b:?}",
+                1 + changes.count(), at % width, at / width);
+        }
+    }
+}

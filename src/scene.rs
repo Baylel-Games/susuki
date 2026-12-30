@@ -531,7 +531,14 @@ pub struct Scene {
     /// Where the still objects are, for `emit`. Built by `update` and again whenever objects were added or taken away.
     grid: Option<ObjectGrid>,
     /// Kept between frames so `emit` allocates nothing: the objects that may be in view.
-    near: std::cell::RefCell<Vec<u32>>,
+    near: std::cell::RefCell<Nearby>,
+}
+
+#[derive(Default)]
+struct Nearby {
+    /// Cell bounds of the last grid query. Movers always appear in the list.
+    bounds: Option<[usize; 4]>,
+    indices: Vec<u32>,
 }
 
 /// The still objects by square of the world, and the others in a list. `emit` asks only the squares the picture
@@ -859,6 +866,7 @@ impl Scene {
     /// away; call it after moving one that is `Motion::Still`.
     pub fn regrid(&mut self) {
         self.grid = Some(ObjectGrid::new(&self.objects, self.world));
+        self.near.get_mut().bounds = None;
     }
 
     pub fn update(&mut self, dt: f32) {
@@ -934,25 +942,39 @@ impl Scene {
         // Which objects to look at: all of them, or with a grid those in the squares the picture can show. The
         // picture's corners on the ground give a box in the world; it is widened by as far as any object can reach
         // into the picture from outside it (its width, its lean, and its height, which stands up the screen).
-        let mut near = self.near.borrow_mut();
-        near.clear();
+        let mut nearby = self.near.borrow_mut();
+        let Nearby { bounds, indices: near } = &mut *nearby;
         match self.grid.as_ref().filter(|g| g.count == self.objects.len()) {
-            _ if shot.is_some_and(|f| f.hide_world) => {}
+            _ if shot.is_some_and(|f| f.hide_world) => {
+                *bounds = None;
+                near.clear();
+            }
             Some(grid) => {
                 let reach = assets.defs.iter().map(|d| d.radius + 4.0 + 2.0 * d.top as f32 * opts.spacing.max(1.0)).fold(0.0, f32::max) * grid.scale + grid.alt;
                 let (hw, hh) = (cam.view[0] * 0.5 + reach + 16.0, (cam.view[1] * 0.5 + reach + 16.0) / cam.squash.max(0.05));
                 let (ex, ey) = (hw * cc.abs() + hh * cs.abs(), hw * cs.abs() + hh * cc.abs());
                 let (c0, c1) = (grid.column(cam.center[0] - ex), grid.column(cam.center[0] + ex));
                 let (r0, r1) = (grid.row(cam.center[1] - ey), grid.row(cam.center[1] + ey));
-                for r in r0..=r1 {
-                    let (a, b) = (grid.start[r * grid.cols + c0] as usize, grid.start[r * grid.cols + c1 + 1] as usize);
-                    near.extend_from_slice(&grid.items[a..b]);
+                // Only the candidate indices depend solely on these cells. The
+                // precise visibility and all per-object inputs are still live.
+                let cells = [c0, c1, r0, r1];
+                if *bounds != Some(cells) {
+                    near.clear();
+                    for r in r0..=r1 {
+                        let (a, b) = (grid.start[r * grid.cols + c0] as usize, grid.start[r * grid.cols + c1 + 1] as usize);
+                        near.extend_from_slice(&grid.items[a..b]);
+                    }
+                    near.extend_from_slice(&grid.movers);
+                    // in the order the objects are stored, so the picture is the same with the grid as without
+                    near.sort_unstable();
+                    *bounds = Some(cells);
                 }
-                near.extend_from_slice(&grid.movers);
-                // in the order the objects are stored, so the picture is the same with the grid as without
-                near.sort_unstable();
             }
-            None => near.extend(0..self.objects.len() as u32),
+            None => {
+                *bounds = None;
+                near.clear();
+                near.extend(0..self.objects.len() as u32);
+            }
         }
         let sharing = self.share_scenery;
         // The scene's own objects, less the ones a shot hides, then the shot's actors. Only the originals come from
@@ -993,14 +1015,14 @@ impl Scene {
             }
             seen += 1;
             let slab = tilted || o.opacity < 1.0 || o.tint != [255; 3];
-            if let Some(extra) = extras.as_deref_mut().filter(|_| sharing && !slab && actor.is_none()) {
+            if let (Some(index), Some(extra)) = (n, extras.as_deref_mut().filter(|_| sharing && !slab)) {
                 // Drawn after the ordinary slices written so far and before the next ones, to preserve depth ties.
                 if (self.share_moving || matches!(o.motion, Motion::Still)) && o.scale == 1.0 && o.alt == 0.0 && o.flash == 0.0
                     && o.sway.is_none() && o.solid.is_none() && def.parts.is_empty() && def.bob.is_none()
                     && (self.share_moving || def.paints[o.paint].frames.len() == 1) {
                     if extra.batch.has_room(out.len()) {
                         let frame = frame_index(def.paints[o.paint].frames.len(), t, def.fps);
-                        extra.batch.add(out.len(), (o.def, o.paint, frame), o.pos, o.turn + cam.angle, t, &mut extra.scratch,
+                        extra.batch.add(out.len(), index, (o.def, o.paint, frame), o.pos, o.turn + cam.angle, t, &mut extra.scratch,
                             |v| emit_object(def, o, t, cam.angle, opts, true, v));
                         continue;
                     }
@@ -1051,6 +1073,7 @@ fn frame(sheets: &[Sheet], t: f32, fps: f32) -> &Sheet {
 }
 
 fn frame_index(count: usize, t: f32, fps: f32) -> usize {
+    if count == 1 { return 0; }
     // a clock that runs backwards (`Object::speed` below 0) goes through the frames backwards, round and round
     ((t * fps + 1e-4).floor() as i64).rem_euclid(count as i64) as usize
 }
@@ -1799,6 +1822,17 @@ mod tests {
             let expanded = extras.batch.expand(&tail);
             assert_eq!(bytemuck::cast_slice::<Instance, u8>(&plain), bytemuck::cast_slice::<Instance, u8>(&expanded));
         }
+        // Same camera cells and object count, but a rebuilt grid must bring a moved tuft back.
+        scene.world = [10_000.0; 2];
+        scene.objects[0].pos = [9_000.0; 2];
+        scene.regrid();
+        assert_eq!(scene.emit_with(&assets, &cam, &opts, &mut tail, &mut extras), 50);
+        scene.objects[0].pos = [80.0, 90.0];
+        scene.objects[0].turn = 0.6;
+        scene.regrid();
+        assert_eq!(scene.emit_with(&assets, &cam, &opts, &mut tail, &mut extras), 51);
+        scene.emit(&assets, &cam, &opts, &mut plain);
+        assert_eq!(bytemuck::cast_slice::<Instance, u8>(&plain), bytemuck::cast_slice::<Instance, u8>(&extras.batch.expand(&tail)));
         scene.share_scenery = false;
         scene.emit_with(&assets, &cam, &opts, &mut tail, &mut extras);
         assert!(extras.is_empty());

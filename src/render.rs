@@ -27,7 +27,8 @@ use wgpu::util::DeviceExt;
 pub const COLOUR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub const INFO: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Uint;
 pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const LAMPS: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
+// R32Uint is writable from compute on standard WebGPU devices.
+const LAMPS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 
 /// Lifts are divided by this to make a depth, so nothing may be raised further than this many px.
 pub const DEPTH_RANGE: f32 = 1024.0;
@@ -151,7 +152,7 @@ impl Extras {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Globals {
-    /// Picture width, height, squash, unused.
+    /// Picture width, height, squash, cached slice origin table (set by the renderer).
     pub view: [f32; 4],
     /// Camera centre x, y in the world, cos and sin of its turn.
     pub cam: [f32; 4],
@@ -265,7 +266,6 @@ struct Targets {
     colour: wgpu::TextureView,
     info: wgpu::TextureView,
     depth: wgpu::TextureView,
-    lamps: wgpu::TextureView,
     spread: wgpu::TextureView,
     fx: wgpu::TextureView,
     glow: wgpu::TextureView,
@@ -294,6 +294,8 @@ pub struct Renderer {
     slices_layout: wgpu::BindGroupLayout,
     stacks: Option<stacks::Gpu>,
     direct: stacks::Direct,
+    cover: stacks::cover::Sources,
+    origin_row: u32,
     shadows: Option<shadows::Shadows>,
     /// Solid sprites then effects, each with room for `.1` instances.
     sprite_buffers: [(wgpu::Buffer, usize); 2],
@@ -301,11 +303,11 @@ pub struct Renderer {
     sprite_atlas: wgpu::Texture,
     sprites: wgpu::RenderPipeline,
     effects: wgpu::RenderPipeline,
-    lamps: wgpu::RenderPipeline,
+    lamps: wgpu::ComputePipeline,
     spread: wgpu::RenderPipeline,
     light: wgpu::RenderPipeline,
-    /// The lamps and light passes for a frame with effects: they read the effects pass's two pictures as well.
-    lamps_fx: wgpu::RenderPipeline,
+    /// Only shining effects need the second lamp pipeline. All effects need the second light pipeline.
+    lamps_fx: wgpu::ComputePipeline,
     light_fx: wgpu::RenderPipeline,
     /// Tinted, see-through and tilted objects: their pipeline, their slices (solid first, then see-through) and the
     /// see-through sprites, each buffer with how many it has room for, and the light pass that lays the see-through
@@ -558,13 +560,27 @@ impl Renderer {
         let uint = wgpu::TextureSampleType::Uint;
         let bgl = |label: &str, entries: &[wgpu::BindGroupLayoutEntry]| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
         let mut pages = tex_entry(1, float);
+        pages.visibility = wgpu::ShaderStages::VERTEX_FRAGMENT;
         pages.ty = wgpu::BindingType::Texture {
             sample_type: float, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false,
         };
         let slices_layout = bgl("slices", &[uniform_entry(), pages]);
         let sprites_layout = bgl("sprites", &[uniform_entry(), tex_entry(1, float)]);
-        let lamps_layout = bgl("lamps", &[tex_entry(2, uint), tex_entry(5, float)]);
-        let spread_layout = bgl("spread", &[tex_entry(3, uint)]);
+        let lamps_layout = bgl("lamps", &[
+            wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::COMPUTE, ..tex_entry(2, uint) },
+            wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::COMPUTE, ..tex_entry(5, float) },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly,
+                    format: LAMPS,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+                count: None,
+            },
+        ]);
+        let spread_layout = bgl("spread", &[uniform_entry(), tex_entry(3, uint)]);
         // 6 and 7 are the see-through things' colour and info, which only the see-through light pipelines read
         let light_layout = bgl(
             "light",
@@ -674,7 +690,16 @@ impl Renderer {
             false,
             &[blended(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), blended(wgpu::BlendState { color: adding, alpha: adding })],
         );
-        let lamps = full_screen(&device, "lamps", &lamps_layout, &light_module, "fs_lamps", LAMPS);
+        let lamp_module = device.create_shader_module(wgpu::include_wgsl!("shaders/lamps.wgsl"));
+        let lamp_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("lamps"), bind_group_layouts: &[Some(&lamps_layout)], immediate_size: 0,
+        });
+        let [lamps, lamps_fx] = ["cs_lamps", "cs_lamps_fx"].map(|entry| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry), layout: Some(&lamp_pl), module: &lamp_module,
+                entry_point: Some(entry), compilation_options: Default::default(), cache: None,
+            })
+        });
         let spread = full_screen(&device, "spread", &spread_layout, &light_module, "fs_spread", LAMPS);
         // the light pass has a second bind group, for the ground's tile layer
         let tiles = crate::tiles::TileGpu::new(&device, &queue);
@@ -693,16 +718,21 @@ impl Renderer {
             })
         };
         let light = lit("light", "fs_light");
-        let lamps_fx = full_screen(&device, "lamps fx", &lamps_layout, &light_module, "fs_lamps_fx", LAMPS);
         let light_fx = lit("light fx", "fs_light_fx");
         let light_st = ["fs_light_st", "fs_light_fx_st"].map(|entry| lit(entry, entry));
         let blit = window_format.map(|f| full_screen(&device, "blit", &blit_layout, &blit_module, "fs", f));
 
-        let (direct, extra) = if adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu {
+        let (direct, mut extra) = if adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu {
             stacks::ground_cover(assets, max_size - rows)
         } else {
             Default::default()
         };
+        let cover = stacks::cover::sources(&direct, &extra, rows);
+        let start = rows + extra.len() as u32 / (4 * ATLAS_W);
+        let origin_row = if !direct.is_empty() && start + 8 <= max_size.min(crate::assets::ATLAS_PAGE_ROWS) {
+            extra.extend(stacks::origin_table(&direct));
+            start
+        } else { 0 };
         let extra_rows = extra.len() as u32 / (4 * ATLAS_W);
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("atlas"),
@@ -802,6 +832,8 @@ impl Renderer {
             slices_layout,
             stacks: None,
             direct,
+            cover,
+            origin_row,
             shadows: None,
             sprite_buffers,
             sprites_bind,
@@ -1028,7 +1060,7 @@ impl Renderer {
             self.stacks = Some(stacks::Gpu::new(&self.device, &self.slices_layout));
         }
         if let Some(stacks) = &mut self.stacks {
-            stacks.prepare(&self.device, &self.queue, &extras.batch, &self.direct);
+            stacks.prepare(&self.device, &self.queue, &extras.batch, &self.direct, &self.cover);
         }
         if extras.slabs.is_empty() && extras.see_through.is_empty() && extras.sprites.is_empty() {
             self.extras = [0; 3];
@@ -1084,7 +1116,7 @@ impl Renderer {
         let colour = view(&make("colour", COLOUR, w, h, drawn));
         let info = view(&make("info", INFO, w, h, drawn | wgpu::TextureUsages::COPY_DST));
         let depth = view(&make("depth", DEPTH, w, h, wgpu::TextureUsages::RENDER_ATTACHMENT));
-        let lamps = view(&make("lamps", LAMPS, sw, sh, drawn));
+        let lamps = view(&make("lamps", LAMPS, sw, sh, wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING));
         let spread = view(&make("spread", LAMPS, sw, sh, drawn));
         let fx = view(&make("fx", COLOUR, w, h, drawn));
         let glow = view(&make("glow", COLOUR, w, h, drawn));
@@ -1095,14 +1127,14 @@ impl Renderer {
             wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) }
         }
         let bind = |layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry]| device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries });
-        let lamps_bind = bind(&layouts[0], &[tex(2, &info), tex(5, &glow)]);
-        let spread_bind = bind(&layouts[1], &[tex(3, &lamps)]);
+        let lamps_bind = bind(&layouts[0], &[tex(2, &info), tex(5, &glow), tex(3, &lamps)]);
+        let spread_bind = bind(&layouts[1], &[uniform.clone(), tex(3, &lamps)]);
         let st_colour = view(&make("see-through colour", COLOUR, w, h, drawn));
         let st_info = view(&make("see-through info", INFO, w, h, drawn));
         let light_bind = bind(&layouts[2], &[uniform, tex(1, &colour), tex(2, &info), tex(3, &spread), tex(4, &fx), tex(5, &glow), tex(6, &st_colour), tex(7, &st_info)]);
         let blit = |s: &wgpu::Sampler| bind(&layouts[3], &[tex(0, &picture_view), wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(s) }]);
         let blit_bind = [blit(&samplers[0]), blit(&samplers[1])];
-        Targets { size, colour, info, depth, lamps, spread, fx, glow, picture, picture_view, st_colour, st_info, lamps_bind, spread_bind, light_bind, blit_bind }
+        Targets { size, colour, info, depth, spread, fx, glow, picture, picture_view, st_colour, st_info, lamps_bind, spread_bind, light_bind, blit_bind }
     }
 
     /// Size of the low-res picture.
@@ -1151,6 +1183,7 @@ impl Renderer {
         self.moved[0] = (self.moved[0] + dx * c - dy * s).rem_euclid(1024.0);
         self.moved[1] = (self.moved[1] + (dx * s + dy * c) * globals.view[2]).rem_euclid(1024.0);
         let mut globals = *globals;
+        globals.view[3] = self.origin_row as f32;
         [globals.shake[2], globals.shake[3]] = self.moved;
         [globals.tiles, globals.tiles2] = self.tiles.params;
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -1171,6 +1204,8 @@ impl Renderer {
         let t = &self.targets;
         let projected = self.shadows.as_mut().is_some_and(|shadows|
             shadows.encode(&mut encoder, &self.device, &self.slices_bind, t.info.texture(), &globals));
+        let covered = globals.view[..2] == [t.size.0 as f32, t.size.1 as f32] && self.stacks.as_mut().is_some_and(|stacks| stacks.encode(&self.device, &mut encoder,
+            &globals, &self.globals, self.timing.as_ref().map(|t| &t.0)));
         let views = Views { device: &self.device, queue: &self.queue, size: t.size, colour: &t.colour, info: &t.info, depth: &t.depth, picture: &t.picture_view };
         {
             let clear = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store };
@@ -1187,7 +1222,10 @@ impl Renderer {
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: if effects.is_empty() && own.is_none() && !see_through { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: stamps(&self.timing, 0),
+                timestamp_writes: stamps(&self.timing, 0).map(|mut writes| {
+                    if covered { writes.beginning_of_pass_write_index = None; }
+                    writes
+                }),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1274,9 +1312,22 @@ impl Renderer {
                 pass.draw(0..4, 0..st_sprites as u32);
             }
         }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("lamps"),
+                timestamp_writes: self.timing.as_ref().map(|(set, _, _)| wgpu::ComputePassTimestampWrites {
+                    query_set: set,
+                    beginning_of_pass_write_index: Some(2),
+                    end_of_pass_write_index: Some(3),
+                }),
+            });
+            let glow = effects.iter().any(|e| e.misc[3] & SPRITE_GLOW != 0);
+            pass.set_pipeline(if glow { &self.lamps_fx } else { &self.lamps });
+            pass.set_bind_group(0, &t.lamps_bind, &[]);
+            pass.dispatch_workgroups(t.size.0.div_ceil(8), t.size.1.div_ceil(8), 1);
+        }
         let light = if see_through { &self.light_st[self.fx_drawn as usize] } else if self.fx_drawn { &self.light_fx } else { &self.light };
         for (slot, view, pipeline, bind) in [
-            (1, &t.lamps, if self.fx_drawn { &self.lamps_fx } else { &self.lamps }, &t.lamps_bind),
             (2, &t.spread, &self.spread, &t.spread_bind),
             (3, &t.picture_view, light, &t.light_bind),
         ] {
@@ -1452,6 +1503,7 @@ mod tests {
 
     #[test]
     fn slab_and_see_through_shaders_are_valid() {
+        check("sparse cover", &format!("{}\n{}", include_str!("shaders/slices.wgsl"), include_str!("shaders/cover.wgsl")));
         let slabs = check("slabs", &format!("{}\n{}", include_str!("shaders/slices.wgsl"), include_str!("shaders/slabs.wgsl")));
         for entry in ["vs", "fs", "vs_slab", "fs_slab"] {
             assert!(slabs.entry_points.iter().any(|e| e.name == entry), "slices.wgsl + slabs.wgsl has no {entry}");
@@ -1461,6 +1513,7 @@ mod tests {
             assert!(light.entry_points.iter().any(|e| e.name == entry), "the light shader has no {entry}");
         }
         check("sprites", include_str!("shaders/sprites.wgsl"));
+        check("lamps", include_str!("shaders/lamps.wgsl"));
     }
 
     #[test]
