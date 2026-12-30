@@ -253,7 +253,7 @@ pub async fn open_gpu(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<
         .map_err(|e| format!("no graphics adapter: {e}"))?;
     // pass timing is read back by waiting on the GPU, which a browser does not allow
     let features = if cfg!(target_arch = "wasm32") { wgpu::Features::empty() } else { adapter.features() & wgpu::Features::TIMESTAMP_QUERY };
-    let limits = wgpu::Limits { max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d, ..Default::default() };
+    let limits = game_limits(&adapter.limits());
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor { label: None, required_features: features, required_limits: limits, ..Default::default() })
         .await
@@ -261,11 +261,51 @@ pub async fn open_gpu(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<
     Ok((adapter, device, queue))
 }
 
+// Keep the full atlas resolution even on native devices with fewer storage
+// bindings. Request ordinary WebGPU limits whenever the adapter supports them.
+fn game_limits(supported: &wgpu::Limits) -> wgpu::Limits {
+    let full = wgpu::Limits { max_texture_dimension_2d: supported.max_texture_dimension_2d, ..Default::default() };
+    if full.check_limits(supported) { full } else {
+        wgpu::Limits { max_texture_dimension_2d: supported.max_texture_dimension_2d, ..wgpu::Limits::downlevel_defaults() }
+    }
+}
+
+// Decide on the player's device. A baked pack must never depend on the GPU
+// on which it was built. Browsers can hide the hardware class behind Other.
+#[derive(Debug, PartialEq, Eq)]
+struct Paths {
+    compute_lamps: bool,
+    sparse_cover: bool,
+}
+
+fn render_paths(backend: wgpu::Backend, kind: wgpu::DeviceType, flags: wgpu::DownlevelFlags, limits: &wgpu::Limits) -> Paths {
+    let compute = flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+        && limits.max_compute_invocations_per_workgroup >= 64;
+    let compute_lamps = compute && limits.max_storage_textures_per_shader_stage >= 1
+        && limits.max_compute_workgroup_storage_size >= 4
+        && limits.max_compute_workgroup_size_x >= 8 && limits.max_compute_workgroup_size_y >= 8
+        && limits.max_compute_workgroups_per_dimension >= limits.max_texture_dimension_2d.div_ceil(8);
+    let integrated = kind == wgpu::DeviceType::IntegratedGpu
+        || (backend == wgpu::Backend::BrowserWebGpu && kind == wgpu::DeviceType::Other);
+    let sparse_cover = integrated && compute && flags.contains(wgpu::DownlevelFlags::FRAGMENT_STORAGE)
+        && limits.max_compute_workgroup_size_x >= 64 && limits.max_compute_workgroups_per_dimension >= 65535
+        && limits.max_storage_buffers_per_shader_stage >= 4 && limits.max_storage_buffers_in_fragment_stage >= 3
+        && limits.max_buffer_size >= 64 << 20 && limits.max_storage_buffer_binding_size >= 64 << 20;
+    Paths { compute_lamps, sparse_cover }
+}
+
+// Both paths produce the same per-block mask, with or without glowing effects.
+enum Lamps {
+    Compute([wgpu::ComputePipeline; 2]),
+    Fragment([wgpu::RenderPipeline; 2]),
+}
+
 struct Targets {
     size: (u32, u32),
     colour: wgpu::TextureView,
     info: wgpu::TextureView,
     depth: wgpu::TextureView,
+    lamps: wgpu::TextureView,
     spread: wgpu::TextureView,
     fx: wgpu::TextureView,
     glow: wgpu::TextureView,
@@ -303,11 +343,9 @@ pub struct Renderer {
     sprite_atlas: wgpu::Texture,
     sprites: wgpu::RenderPipeline,
     effects: wgpu::RenderPipeline,
-    lamps: wgpu::ComputePipeline,
+    lamps: Lamps,
     spread: wgpu::RenderPipeline,
     light: wgpu::RenderPipeline,
-    /// Only shining effects need the second lamp pipeline. All effects need the second light pipeline.
-    lamps_fx: wgpu::ComputePipeline,
     light_fx: wgpu::RenderPipeline,
     /// Tinted, see-through and tilted objects: their pipeline, their slices (solid first, then see-through) and the
     /// see-through sprites, each buffer with how many it has room for, and the light pass that lays the see-through
@@ -546,7 +584,10 @@ impl Renderer {
         adapter: &wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue, assets: &Assets, window_format: Option<wgpu::TextureFormat>, size: (u32, u32),
         lighting: &str,
     ) -> Result<Self, String> {
-        let max_size = device.limits().max_texture_dimension_2d;
+        let limits = device.limits();
+        let hw = adapter.get_info();
+        let paths = render_paths(hw.backend, hw.device_type, adapter.get_downlevel_capabilities().flags, &limits);
+        let max_size = limits.max_texture_dimension_2d;
         let layers = assets.atlas_layers();
         let rows = assets.atlas_h / layers;
         if rows > max_size || ATLAS_W > max_size {
@@ -566,7 +607,7 @@ impl Renderer {
         };
         let slices_layout = bgl("slices", &[uniform_entry(), pages]);
         let sprites_layout = bgl("sprites", &[uniform_entry(), tex_entry(1, float)]);
-        let lamps_layout = bgl("lamps", &[
+        let lamps_layout = if paths.compute_lamps { bgl("lamps", &[
             wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::COMPUTE, ..tex_entry(2, uint) },
             wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::COMPUTE, ..tex_entry(5, float) },
             wgpu::BindGroupLayoutEntry {
@@ -579,7 +620,7 @@ impl Renderer {
                 },
                 count: None,
             },
-        ]);
+        ]) } else { bgl("lamps", &[tex_entry(2, uint), tex_entry(5, float)]) };
         let spread_layout = bgl("spread", &[uniform_entry(), tex_entry(3, uint)]);
         // 6 and 7 are the see-through things' colour and info, which only the see-through light pipelines read
         let light_layout = bgl(
@@ -690,16 +731,21 @@ impl Renderer {
             false,
             &[blended(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), blended(wgpu::BlendState { color: adding, alpha: adding })],
         );
-        let lamp_module = device.create_shader_module(wgpu::include_wgsl!("shaders/lamps.wgsl"));
-        let lamp_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("lamps"), bind_group_layouts: &[Some(&lamps_layout)], immediate_size: 0,
-        });
-        let [lamps, lamps_fx] = ["cs_lamps", "cs_lamps_fx"].map(|entry| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry), layout: Some(&lamp_pl), module: &lamp_module,
-                entry_point: Some(entry), compilation_options: Default::default(), cache: None,
-            })
-        });
+        let lamps = if paths.compute_lamps {
+            let module = device.create_shader_module(wgpu::include_wgsl!("shaders/lamps.wgsl"));
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("lamps"), bind_group_layouts: &[Some(&lamps_layout)], immediate_size: 0,
+            });
+            Lamps::Compute(["cs_lamps", "cs_lamps_fx"].map(|entry| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry), layout: Some(&layout), module: &module,
+                    entry_point: Some(entry), compilation_options: Default::default(), cache: None,
+                })
+            }))
+        } else {
+            Lamps::Fragment(["fs_lamps", "fs_lamps_fx"].map(|entry|
+                full_screen(&device, entry, &lamps_layout, &light_module, entry, LAMPS)))
+        };
         let spread = full_screen(&device, "spread", &spread_layout, &light_module, "fs_spread", LAMPS);
         // the light pass has a second bind group, for the ground's tile layer
         let tiles = crate::tiles::TileGpu::new(&device, &queue);
@@ -722,7 +768,7 @@ impl Renderer {
         let light_st = ["fs_light_st", "fs_light_fx_st"].map(|entry| lit(entry, entry));
         let blit = window_format.map(|f| full_screen(&device, "blit", &blit_layout, &blit_module, "fs", f));
 
-        let (direct, mut extra) = if adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu {
+        let (direct, mut extra) = if paths.sparse_cover {
             stacks::ground_cover(assets, max_size - rows)
         } else {
             Default::default()
@@ -820,7 +866,7 @@ impl Renderer {
         let layouts = [lamps_layout, spread_layout, light_layout, blit_layout];
         let slab_buffer = (Self::slab_buffer(&device, 1 << 10), 1 << 10);
         let st_sprites = (Self::sprite_buffer(&device, 1 << 6), 1 << 6);
-        let targets = Self::targets(&device, &layouts, &globals, &samplers, size);
+        let targets = Self::targets(&device, &layouts, &globals, &samplers, size, &lamps);
         Ok(Renderer {
             device,
             queue,
@@ -843,7 +889,6 @@ impl Renderer {
             lamps,
             spread,
             light,
-            lamps_fx,
             light_fx,
             slabs,
             slab_buffer,
@@ -1086,6 +1131,12 @@ impl Renderer {
         self.stacks.as_ref().map_or(0, |gpu| gpu.uploaded)
     }
 
+    /// Ground cover placements drawn from opaque samples in the last frame.
+    /// Zero when the adapter, camera or models require ordinary slice draws.
+    pub fn sparse_placements(&self) -> usize {
+        self.stacks.as_ref().map_or(0, |gpu| gpu.projected)
+    }
+
     fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("instances"),
@@ -1095,7 +1146,7 @@ impl Renderer {
         })
     }
 
-    fn targets(device: &wgpu::Device, layouts: &[wgpu::BindGroupLayout; 4], globals: &wgpu::Buffer, samplers: &[wgpu::Sampler; 2], size: (u32, u32)) -> Targets {
+    fn targets(device: &wgpu::Device, layouts: &[wgpu::BindGroupLayout; 4], globals: &wgpu::Buffer, samplers: &[wgpu::Sampler; 2], size: (u32, u32), pipeline: &Lamps) -> Targets {
         let make = |label: &str, format, w: u32, h: u32, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -1116,7 +1167,11 @@ impl Renderer {
         let colour = view(&make("colour", COLOUR, w, h, drawn));
         let info = view(&make("info", INFO, w, h, drawn | wgpu::TextureUsages::COPY_DST));
         let depth = view(&make("depth", DEPTH, w, h, wgpu::TextureUsages::RENDER_ATTACHMENT));
-        let lamps = view(&make("lamps", LAMPS, sw, sh, wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING));
+        let lamp_usage = match pipeline {
+            Lamps::Compute(_) => wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            Lamps::Fragment(_) => drawn,
+        };
+        let lamps = view(&make("lamps", LAMPS, sw, sh, lamp_usage));
         let spread = view(&make("spread", LAMPS, sw, sh, drawn));
         let fx = view(&make("fx", COLOUR, w, h, drawn));
         let glow = view(&make("glow", COLOUR, w, h, drawn));
@@ -1127,14 +1182,17 @@ impl Renderer {
             wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) }
         }
         let bind = |layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry]| device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries });
-        let lamps_bind = bind(&layouts[0], &[tex(2, &info), tex(5, &glow), tex(3, &lamps)]);
+        let lamps_bind = match pipeline {
+            Lamps::Compute(_) => bind(&layouts[0], &[tex(2, &info), tex(5, &glow), tex(3, &lamps)]),
+            Lamps::Fragment(_) => bind(&layouts[0], &[tex(2, &info), tex(5, &glow)]),
+        };
         let spread_bind = bind(&layouts[1], &[uniform.clone(), tex(3, &lamps)]);
         let st_colour = view(&make("see-through colour", COLOUR, w, h, drawn));
         let st_info = view(&make("see-through info", INFO, w, h, drawn));
         let light_bind = bind(&layouts[2], &[uniform, tex(1, &colour), tex(2, &info), tex(3, &spread), tex(4, &fx), tex(5, &glow), tex(6, &st_colour), tex(7, &st_info)]);
         let blit = |s: &wgpu::Sampler| bind(&layouts[3], &[tex(0, &picture_view), wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(s) }]);
         let blit_bind = [blit(&samplers[0]), blit(&samplers[1])];
-        Targets { size, colour, info, depth, spread, fx, glow, picture, picture_view, st_colour, st_info, lamps_bind, spread_bind, light_bind, blit_bind }
+        Targets { size, colour, info, depth, lamps, spread, fx, glow, picture, picture_view, st_colour, st_info, lamps_bind, spread_bind, light_bind, blit_bind }
     }
 
     /// Size of the low-res picture.
@@ -1145,7 +1203,7 @@ impl Renderer {
     pub fn resize(&mut self, size: (u32, u32)) {
         let size = (size.0.clamp(1, self.max_size), size.1.clamp(1, self.max_size));
         if size != self.targets.size {
-            self.targets = Self::targets(&self.device, &self.layouts, &self.globals, &self.samplers, size);
+            self.targets = Self::targets(&self.device, &self.layouts, &self.globals, &self.samplers, size, &self.lamps);
         }
     }
 
@@ -1312,19 +1370,27 @@ impl Renderer {
                 pass.draw(0..4, 0..st_sprites as u32);
             }
         }
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("lamps"),
-                timestamp_writes: self.timing.as_ref().map(|(set, _, _)| wgpu::ComputePassTimestampWrites {
-                    query_set: set,
-                    beginning_of_pass_write_index: Some(2),
-                    end_of_pass_write_index: Some(3),
-                }),
-            });
-            let glow = effects.iter().any(|e| e.misc[3] & SPRITE_GLOW != 0);
-            pass.set_pipeline(if glow { &self.lamps_fx } else { &self.lamps });
-            pass.set_bind_group(0, &t.lamps_bind, &[]);
-            pass.dispatch_workgroups(t.size.0.div_ceil(8), t.size.1.div_ceil(8), 1);
+        let glow = effects.iter().any(|e| e.misc[3] & SPRITE_GLOW != 0) as usize;
+        match &self.lamps {
+            Lamps::Compute(pipelines) => {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("lamps"),
+                    timestamp_writes: self.timing.as_ref().map(|(set, _, _)| wgpu::ComputePassTimestampWrites {
+                        query_set: set,
+                        beginning_of_pass_write_index: Some(2),
+                        end_of_pass_write_index: Some(3),
+                    }),
+                });
+                pass.set_pipeline(&pipelines[glow]);
+                pass.set_bind_group(0, &t.lamps_bind, &[]);
+                pass.dispatch_workgroups(t.size.0.div_ceil(8), t.size.1.div_ceil(8), 1);
+            }
+            Lamps::Fragment(pipelines) => {
+                let mut pass = colour_pass(&mut encoder, &t.lamps, &self.timing, 1);
+                pass.set_pipeline(&pipelines[glow]);
+                pass.set_bind_group(0, &t.lamps_bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
         let light = if see_through { &self.light_st[self.fx_drawn as usize] } else if self.fx_drawn { &self.light_fx } else { &self.light };
         for (slot, view, pipeline, bind) in [
@@ -1480,6 +1546,74 @@ pub fn write_png(path: &std::path::Path, rgba: &[u8], w: u32, h: u32) -> Result<
 #[cfg(test)]
 mod tests {
     use wgpu::naga;
+
+    #[test]
+    fn select_render_paths_on_the_players_device() {
+        use super::{game_limits, render_paths, Paths};
+        use wgpu::{Backend::*, DeviceType::*, DownlevelFlags, Limits};
+        let flags = wgpu::DownlevelCapabilities::default().flags;
+        let full = Limits::default();
+        let fast = Paths { compute_lamps: true, sparse_cover: true };
+        let ordinary = Paths { compute_lamps: true, sparse_cover: false };
+        let fragment = Paths { compute_lamps: false, sparse_cover: false };
+        assert_eq!(render_paths(Vulkan, IntegratedGpu, flags, &full), fast);
+        assert_eq!(render_paths(Dx12, IntegratedGpu, flags, &full), fast);
+        assert_eq!(render_paths(Metal, IntegratedGpu, flags, &full), fast);
+        assert_eq!(render_paths(BrowserWebGpu, Other, flags, &full), fast);
+        assert_eq!(render_paths(BrowserWebGpu, Cpu, flags, &full), ordinary);
+        assert_eq!(render_paths(Vulkan, DiscreteGpu, flags, &full), ordinary);
+        assert_eq!(render_paths(Vulkan, Other, flags, &full), ordinary);
+        assert_eq!(render_paths(Vulkan, IntegratedGpu, flags - DownlevelFlags::COMPUTE_SHADERS, &full), fragment);
+        assert_eq!(render_paths(Vulkan, IntegratedGpu, flags - DownlevelFlags::FRAGMENT_STORAGE, &full), ordinary);
+
+        let mut smaller = Limits { max_texture_dimension_2d: 8192, ..Limits::downlevel_defaults() };
+        assert!(game_limits(&smaller).check_limits(&smaller));
+        assert_eq!(game_limits(&smaller).max_texture_dimension_2d, 8192);
+        assert_eq!(render_paths(Vulkan, IntegratedGpu, flags, &smaller), fast);
+        smaller.max_storage_buffers_in_fragment_stage = 2;
+        assert_eq!(render_paths(Vulkan, IntegratedGpu, flags, &smaller), ordinary);
+        smaller.max_compute_workgroup_storage_size = 0;
+        assert_eq!(render_paths(Vulkan, IntegratedGpu, flags, &smaller), fragment);
+    }
+
+    #[test]
+    #[ignore = "requires a GPU with compute support"]
+    fn lamp_fallback_matches_compute_at_partial_blocks() {
+        use super::{Lamps, Renderer, SpriteInstance, SPRITE_GLOW};
+        use crate::scene::{Camera, Object, Options, Scene};
+        let mut assets = crate::assets::load(std::path::Path::new("assets"), None).unwrap();
+        assets.sprites.atlas[..4].copy_from_slice(&[255, 180, 90, 255]);
+        let scene = Scene::new(vec![Object {
+            def: assets.def("lantern@1.5").unwrap(), pos: [100., 110.], ..Default::default()
+        }], [200.; 2], None, Default::default());
+        let cam = Camera { center: [100.; 2], angle: 0., view: [123., 93.], squash: 0.5, shake: [0.; 2] };
+        let globals = crate::app::globals(&assets, &scene, &cam, true, true);
+        let mut slices = Vec::new();
+        scene.emit(&assets, &cam, &Options { spacing: 1., top_first: true }, &mut slices);
+        let spark = SpriteInstance {
+            anchor: [160., 188.], lss: [0., 1., 0., 0.], rect: [0, 0, 1, 1],
+            misc: [0, 0, 0, SPRITE_GLOW], tint: [255; 4], extra: [0; 4],
+        };
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let render = |compute: bool| {
+            let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
+            let mut limits = super::game_limits(&adapter.limits());
+            if !compute { limits.max_compute_workgroup_storage_size = 0; }
+            let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_limits: limits, ..Default::default()
+            })).unwrap();
+            let mut renderer = Renderer::new(&adapter, device, queue, &assets, None, (64, 64)).unwrap();
+            assert_eq!(matches!(renderer.lamps, Lamps::Compute(_)), compute);
+            renderer.resize((123, 93));
+            let frames = [&[][..], std::slice::from_ref(&spark), &[][..]].map(|fx| {
+                renderer.draw(&globals, &slices, &[], fx, None);
+                renderer.read_picture()
+            });
+            assert!(frames[0] != frames[1] && frames[0] == frames[2]);
+            frames
+        };
+        assert!(render(true) == render(false), "fragment and compute lamp masks produced different pixels");
+    }
 
     #[test]
     fn a_window_gets_a_format_that_shows_plain_bytes() {

@@ -370,7 +370,9 @@ example. Games decide when to save and how to restore; the field keeps only its 
   animated objects, moving actors and slabs keep their existing shadows. Try the lab's Projected shadows tab.
 - **Repeated scenery can share its layers.** Normally the CPU writes one record for every slice of every object in view,
   every frame. With `scene.share_scenery = true`, still objects without frames, moving parts or a bob (grass, trees) send
-  a small placement per block of 16 layers. The GPU keeps the last layer table until its contents change.
+  a small placement per block of 20 layers. The GPU keeps the last layer table until its contents change.
+  [Smart builds](docs/smart-build.md#graphics-on-the-players-machine) explains how native and web games
+  choose between drawing dense ground cover from opaque pixels and drawing ordinary slices.
   Also set `scene.share_moving = true` to include moving objects and animated bodies. Each model, paint and
   animation frame gets its own template. The upload size in `--bench` includes only the bytes actually written for the
   shared draw in the final frame.

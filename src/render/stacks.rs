@@ -313,6 +313,7 @@ pub(super) struct Gpu {
     resident: Vec<u8>,
     upload: Vec<Layer>,
     pub uploaded: usize,
+    pub projected: usize,
 }
 impl Gpu {
     pub fn new(device: &wgpu::Device, slices: &wgpu::BindGroupLayout) -> Self {
@@ -377,6 +378,7 @@ impl Gpu {
             resident: Vec::new(),
             upload: Vec::new(),
             uploaded: 0,
+            projected: 0,
         }
     }
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, batch: &Batch, direct: &Direct, sources: &cover::Sources) {
@@ -454,6 +456,7 @@ impl Gpu {
     /// What was prepared is used up: a frame that prepares nothing draws none.
     pub fn draw(&mut self, pass: &mut wgpu::RenderPass, atlas: &wgpu::BindGroup, slices: u32, ordinary: impl Fn(&mut wgpu::RenderPass, u32, u32)) {
         let mut done = 0;
+        self.projected = 0;
         for (n, run) in self.runs.iter().enumerate() {
             // a game may have taken slices out of the list since (`Play::frame`)
             let before = run.before.min(slices);
@@ -470,6 +473,7 @@ impl Gpu {
                 pass.draw_indexed(0..6 * run.quads, 0, range);
             };
             if let Some(range) = self.cover.range(run.first, end) {
+                self.projected += range.len();
                 draw(pass, run.first..range.start);
                 self.cover.draw(pass);
                 draw(pass, range.end..end);

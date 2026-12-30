@@ -8,7 +8,7 @@
 // code, at the same speed, as before effects existed.
 
 struct Globals {
-  view: vec4<f32>,     // width, height, squash, unused
+  view: vec4<f32>,     // width, height, squash, optional slice origin table row
   cam: vec4<f32>,      // centre x, y, cos, sin of the camera turn
   shake: vec4<f32>,    // whole px the picture is knocked aside this frame (x, y), how far the ground has moved
   light: vec4<f32>,    // light direction x, y on screen, outline on, lighting on
@@ -73,6 +73,31 @@ fn glow_at(p: vec2<i32>) -> vec3<f32> {
 }
 fn height_at(p: vec2<i32>) -> i32 { return i32(info_at(p).r); }
 fn is_object(p: vec2<i32>) -> bool { return (info_at(p).g & OBJECT) != 0u; }
+
+// On devices without compute or writable textures, reduce each 8x8 block
+// in one fragment. info_at and glow_at handle the two partial edge blocks.
+fn fragment_lamps(pos: vec2<f32>, fx: bool) -> vec4<u32> {
+  let base = vec2<i32>(pos) * 8;
+  var k = 0u;
+  var shining = 0u;
+  for (var y = 0; y < 8; y++) {
+    for (var x = 0; x < 8; x++) {
+      let p = base + vec2<i32>(x, y);
+      let flags = info_at(p).g;
+      if ((flags & LAMP) != 0u) { k = max(k, flags & 3u); }
+      if (fx && shining == 0u && any(glow_at(p) > vec3<f32>(0.0))) { shining = NEAR_GLOW; }
+    }
+  }
+  return vec4<u32>(k | shining, 0u, 0u, 0u);
+}
+@fragment
+fn fs_lamps(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
+  return fragment_lamps(pos.xy, false);
+}
+@fragment
+fn fs_lamps_fx(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
+  return fragment_lamps(pos.xy, true);
+}
 
 // One bit per point light. Project its bounds once per block instead of testing
 // all 16 distances at every pixel. world_at adds an object's height to screen

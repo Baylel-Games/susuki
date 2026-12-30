@@ -112,17 +112,23 @@ window.__watch = async (secs) => {
   await send("Runtime.enable");
   await send("Page.enable");
   if (only === "releases") await send("Log.enable");
-  if (has("phone")) {
-    await send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: dpr, mobile: true });
-    await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  if (has("phone") || only === "releases") {
+    await send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: dpr, mobile: has("phone") });
   }
+  if (has("phone")) await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   const version = (await send("Browser.getVersion")).result.product;
   console.log(`${version}, ${W} x ${H} CSS px, ${dpr} device px to the CSS px${has("phone") ? ", as a phone with touch" : ""}`);
   await go(only === "releases" ? "index.html" : "lab.html", 0.5);
   if (!(await run("!!navigator.gpu"))) { console.error("this browser has no WebGPU here"); return stop(2); }
 
   if (only === "releases") {
-    for (const [game, url] of [["field", "play.html?game=field"], ["rainstrike", "rainstrike/"]]) {
+    // At scale 1 the moving camera sees enough grass to exercise dense runs
+    // on eligible GPUs. Also check the ordinary start screen at its own scale.
+    for (const [game, url] of [
+      ["field", "play.html?game=field"],
+      ["field", "play.html?game=field&script&scale=1"],
+      ["rainstrike", "rainstrike/"],
+    ]) {
       await go(url, 0.5);
       // Field hides its load panel before the first GPU frame. Rainstrike removes
       // its boot panel on readiness. Check the game canvas itself in both cases.
@@ -146,7 +152,8 @@ window.__watch = async (secs) => {
         await wait(250);
       } while (Date.now() < deadline);
       await wait(300);
-      say(sample.drawn && !errors.length, game + " starts, draws and clears its loading screen: " +
+      const label = url.includes("&script") ? "field gameplay at scale 1" : game;
+      say(sample.drawn && !errors.length, label + " starts, draws and clears its loading screen: " +
         sample.status + (errors.length ? " | " + errors.join(" | ") : ""));
     }
   }

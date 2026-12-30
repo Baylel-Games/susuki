@@ -190,6 +190,7 @@ fn dense_ground_cover_matches_ordinary_slices() {
         assert_eq!(scene.emit(&assets, &camera, &opts, &mut slices), 3000);
         let ordinary = slices.len();
         renderer.draw(&globals, &slices, &[], &[], None);
+        assert_eq!(renderer.sparse_placements(), 0);
         let expected = renderer.read_picture();
         assert_eq!(expected.len(), (size.0 * size.1 * 4) as usize);
         assert!(expected.chunks_exact(4).any(|pixel| pixel != &expected[..4]), "empty grass frame");
@@ -199,6 +200,10 @@ fn dense_ground_cover_matches_ordinary_slices() {
         assert_eq!((extras.shared_runs(), extras.shared().0), (1, ordinary));
         renderer.set_extras(&extras);
         renderer.draw(&globals, &slices, &[], &[], None);
+        // Pixel equality alone would pass if we accidentally disabled the optimization.
+        if renderer.device.adapter_info().device_type == wgpu::DeviceType::IntegratedGpu {
+            assert_eq!(renderer.sparse_placements(), if tilt == 30.0 { 3000 } else { 0 });
+        }
         let actual = renderer.read_picture();
         assert_eq!(actual.len(), expected.len());
         let mut changes = expected.chunks_exact(4).zip(actual.chunks_exact(4)).enumerate().filter(|(_, (a, b))| a != b);
