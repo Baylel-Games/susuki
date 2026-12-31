@@ -28,6 +28,33 @@ Lamplighter, Rainstrike or your own example that supports `--bake`. The web scri
 Field, Rainstrike and Lab with this same baker. Aegean Rally retains its independent
 stage loader and release tools. The save example has no art build.
 
+## Graphics on the player's machine
+
+The renderer and shaders ship in the executable or Wasm. The baker stores art
+independently of the build machine's graphics card. Rebuild the executable
+or web package to pick up renderer changes. There is no separate GPU pack.
+
+Susuki selects rendering paths when the game opens. Integrated GPUs and
+WebGPU browsers that hide the adapter type can draw dense ground cover
+directly from opaque pixels when the device has enough storage bindings.
+This applies to shared, trampleable scenery at half-height projection
+(Field's 30-degree camera). Other cameras, thinly scattered scenery, large
+atlases and unsupported devices keep the ordinary slice path. Compute lamp
+masks also have a fragment shader fallback. Games still need a compatible
+graphics device, and a web release requires WebGPU.
+
+For a game using the shared app loop, set `scene.share_scenery = true`
+when the game can share repeated models. Keep it off if the game needs to
+edit every individual slice in `Play::frame`. In a release benchmark,
+`ground cover in final frame` reports how many placements used the sparse
+path. It is omitted if none did. No adapter selection or resolution change
+is needed to ship the game.
+
+For custom lighting shaders, `g.view.w` is reserved for the renderer's
+slice table. The `halo` and `halo_fx` helpers read the packed lighting data.
+If you read `lamp_tex` directly in a lighting pass, use `value & 7u` for
+the lamp scale and glow bit. Higher bits store tile bounds and light indices.
+
 ## How colours stay exact
 
 1. Susuki resolves pack order and replacements by object ID. A replacement keeps
@@ -89,7 +116,7 @@ cargo run --release --example field -- --rgba --bench --frames 1
 cargo test --release --test prepared
 cargo test --release --test atlas_gpu -- --ignored
 node --test tools/test-smart-build.js
-node tools/test-lab.js --only releases
+node tools/test-lab.js --only releases --size 1920x1080
 ```
 
 The standard app accepts `--source-assets` to bypass a prepared folder, `--rgba`

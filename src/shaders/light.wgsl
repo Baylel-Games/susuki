@@ -1,15 +1,14 @@
-// Everything that happens after the slices are drawn, in full-screen passes over the low-res picture:
-//   fs_lamps   1/8 size: the largest light scale of any lamp pixel in each 8 x 8 block
-//   fs_spread  1/8 size: the same, spread two blocks out, so one read tells a pixel whether a lamp is in reach
+// Full-screen passes following the 8 x 8 lamp reduction in lamps.wgsl:
+//   fs_spread  1/8 size: bound nearby halo sources and list possible world lights for each block
 //   fs_light   the lighting, outline, lamp halo, ground and ground shadow of the skill's lightStack, per pixel
 //
-// A frame with effects uses fs_lamps_fx and fs_light_fx instead. They read two more pictures from the effects pass:
+// A frame with effects uses cs_lamps_fx and fs_light_fx instead. They read two more pictures from the effects pass:
 // `glow_tex`, whose pixels count as lamps for the mask and the halo, and `fx_tex`, which is laid over the finished
 // pixel. They are separate entry points, not a switch in the globals, so a frame without effects runs the same
 // code, at the same speed, as before effects existed.
 
 struct Globals {
-  view: vec4<f32>,     // width, height, squash, unused
+  view: vec4<f32>,     // width, height, squash, optional slice origin table row
   cam: vec4<f32>,      // centre x, y, cos, sin of the camera turn
   shake: vec4<f32>,    // whole px the picture is knocked aside this frame (x, y), how far the ground has moved
   light: vec4<f32>,    // light direction x, y on screen, outline on, lighting on
@@ -75,36 +74,58 @@ fn glow_at(p: vec2<i32>) -> vec3<f32> {
 fn height_at(p: vec2<i32>) -> i32 { return i32(info_at(p).r); }
 fn is_object(p: vec2<i32>) -> bool { return (info_at(p).g & OBJECT) != 0u; }
 
-@fragment
-fn fs_lamps(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
-  let base = vec2<i32>(pos.xy) * 8;
-  var k = 0u;
-  for (var y = 0; y < 8; y++) {
-    for (var x = 0; x < 8; x++) {
-      let i = info_at(base + vec2<i32>(x, y));
-      if ((i.g & LAMP) != 0u) { k = max(k, i.g & 3u); }
-    }
-  }
-  return vec4<u32>(k, 0u, 0u, 0u);
-}
-
-// The same, plus the NEAR_GLOW bit for a block that holds shining effect pixels.
-@fragment
-fn fs_lamps_fx(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
-  let base = vec2<i32>(pos.xy) * 8;
+// On devices without compute or writable textures, reduce each 8x8 block
+// in one fragment. info_at and glow_at handle the two partial edge blocks.
+fn fragment_lamps(pos: vec2<f32>, fx: bool) -> vec4<u32> {
+  let base = vec2<i32>(pos) * 8;
   var k = 0u;
   var shining = 0u;
   for (var y = 0; y < 8; y++) {
     for (var x = 0; x < 8; x++) {
-      let i = info_at(base + vec2<i32>(x, y));
-      if ((i.g & LAMP) != 0u) { k = max(k, i.g & 3u); }
-      if (shining == 0u) {
-        let c = glow_at(base + vec2<i32>(x, y));
-        if (max(c.r, max(c.g, c.b)) > 0.0) { shining = NEAR_GLOW; }
-      }
+      let p = base + vec2<i32>(x, y);
+      let flags = info_at(p).g;
+      if ((flags & LAMP) != 0u) { k = max(k, flags & 3u); }
+      if (fx && shining == 0u && any(glow_at(p) > vec3<f32>(0.0))) { shining = NEAR_GLOW; }
     }
   }
   return vec4<u32>(k | shining, 0u, 0u, 0u);
+}
+@fragment
+fn fs_lamps(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
+  return fragment_lamps(pos.xy, false);
+}
+@fragment
+fn fs_lamps_fx(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
+  return fragment_lamps(pos.xy, true);
+}
+
+// One bit per point light. Project its bounds once per block instead of testing
+// all 16 distances at every pixel. world_at adds an object's height to screen
+// y, so a light can affect pixels anywhere above its footprint, never below.
+fn block_lights(block: vec2<i32>) -> u32 {
+  let count = min(u32(g.grade_add.w), 16u);
+  if (g.grade_mul.w <= 0.5 || count == 0u) { return 0u; }
+  let turn = g.cam.zw;
+  let norm2 = dot(turn, turn);
+  // Avoid culling with a nonstandard camera or very large world coordinates.
+  if (abs(norm2 - 1.0) > 0.01 || g.view.z < 0.05 || g.view.z > 1.0 ||
+      any(abs(g.cam.xy) > vec2<f32>(1e6)) || any(abs(g.shake.xy) > vec2<f32>(1e6))) {
+    return (1u << count) - 1u;
+  }
+  let centre = (vec2<f32>(block * 8 + 4) - g.view.xy * 0.5 - g.shake.xy) * norm2;
+  var bits = 0u;
+  for (var i = 0u; i < count; i++) {
+    let l = g.lights[i];
+    let rel = l.xy - g.cam.xy;
+    let screen = vec2<f32>(rel.x * turn.x - rel.y * turn.y,
+                            (rel.x * turn.y + rel.y * turn.x) * g.view.z);
+    // Four px to the tile edge, four more for world_at's floor and rounding.
+    let reach = l.z * sqrt(norm2) * vec2<f32>(1.0, g.view.z) + vec2<f32>(8.0);
+    if (l.z > 1e6 || (abs(centre.x - screen.x) <= reach.x && centre.y - screen.y <= reach.y)) {
+      bits |= 1u << i;
+    }
+  }
+  return bits;
 }
 
 @fragment
@@ -113,16 +134,31 @@ fn fs_spread(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
   let size = vec2<i32>(textureDimensions(lamp_tex));
   var k = 0u;
   var shining = 0u;
+  var lo = vec2<i32>(2);
+  var hi = vec2<i32>(-2);
   for (var y = -2; y <= 2; y++) {
     for (var x = -2; x <= 2; x++) {
+      // Opposite corners are at least sqrt(9² + 9²) px apart, past the
+      // largest radius (12.3). Only scale 3 can reach across a whole block.
+      if (abs(x) == 2 && abs(y) == 2) { continue; }
       let q = p + vec2<i32>(x, y);
       if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) { continue; }
-      let v = textureLoad(lamp_tex, q, 0).r;
+      var v = textureLoad(lamp_tex, q, 0).r;
+      if (abs(x) == 2 || abs(y) == 2) {
+        v = select(0u, 3u, (v & 3u) == 3u);
+      }
+      if (v == 0u) { continue; }
       k = max(k, v & 3u);
       shining |= v & NEAR_GLOW;
+      lo = min(lo, vec2<i32>(x, y));
+      hi = max(hi, vec2<i32>(x, y));
     }
   }
-  return vec4<u32>(k | shining, 0u, 0u, 0u);
+  // Low three bits describe the halo, then four 3-bit block offsets in
+  // [-2, 2]. The high 16 bits are the light list, in original scene order.
+  let bounds = vec4<u32>(vec4<i32>(lo, hi) + 2);
+  let packed_bounds = (bounds.x << 3u) | (bounds.y << 6u) | (bounds.z << 9u) | (bounds.w << 12u);
+  return vec4<u32>(k | shining | packed_bounds | (block_lights(p) << 16u), 0u, 0u, 0u);
 }
 
 fn px(v: vec3<f32>) -> vec3<f32> { return floor(clamp(v, vec3<f32>(0.0), vec3<f32>(255.0)) + 0.5); }
@@ -159,17 +195,18 @@ fn vnoise(p: vec2<f32>, cell: f32) -> f32 {
 // tufts there), and a trodden path that swings south from a round yard. `Meadow` in scene.rs has the same shapes.
 fn meadow_at(w: vec2<f32>) -> vec3<f32> {
   let speck = hash2(vec2<i32>(w));
-  let n2 = vnoise(w + vec2<f32>(311.0, 97.0), 53.0);
-  let bare = vnoise(w, 190.0) * 0.65 + n2 * 0.35;
   let yard = g.ground2.xy;
   let south = w.y - yard.y;
   var d = length(w - yard) - g.ground2.z;
-  if (south > 0.0) {
+  // Only test the path where its swing and ragged edge can reach. Its
+  // noise changes d by at most 3.5 and only thresholds -2.5, 0 and 2 matter.
+  if (south > 0.0 && abs(w.x - yard.x) < abs(g.ground.y) + g.ground.w + 7.0) {
     let mid = yard.x + g.ground.y * sin(south * 6.2832 / g.ground.z) * clamp((south - 340.0) / 300.0, 0.0, 1.0);
     d = min(d, abs(w.x - mid) - g.ground.w);
   }
-  d += (vnoise(w, 11.0) - 0.5) * 7.0;                                // a ragged edge
-  if (g.water.w > 0.0) {
+  if (abs(d) < 7.0) { d += (vnoise(w, 11.0) - 0.5) * 7.0; }
+  // The bank can extend 2.5 px beyond the stream, with 2.5 px of noise.
+  if (g.water.w > 0.0 && abs(w.y - g.water.x) < abs(g.water.y) + g.water.w + 6.0) {
     // The stream: it runs east, so its pattern slides that way. Three tones of water from two noises moving at
     // different speeds, glints that come and go, pale foam along the banks, and where the path fords it shallow
     // water over pebbles.
@@ -201,6 +238,8 @@ fn meadow_at(w: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(152.0, 122.0, 84.0);
   }
   if (d < 2.0) { return vec3<f32>(66.0, 66.0, 36.0); }
+  let n2 = vnoise(w + vec2<f32>(311.0, 97.0), 53.0);
+  let bare = vnoise(w, 190.0) * 0.65 + n2 * 0.35;
   let dither = (speck - 0.5) * 0.09;
   if (bare + dither > 0.63) {
     if (speck > 0.93) { return vec3<f32>(132.0, 106.0, 72.0); }
@@ -230,7 +269,9 @@ fn ground_at(p: vec2<f32>) -> vec3<f32> {
     // Past the world's edge nothing is planted: there it is the dark floor of the wood that stands round the field,
     // with a ragged edge. (The field's own camera never looks this far.)
     let past = max(max(-w.x, w.x - g.world.x), max(-w.y, w.y - g.world.y));
-    if (past > (vnoise(w, 23.0) - 0.5) * 24.0) { return select(vec3<f32>(24.0, 30.0, 22.0), vec3<f32>(30.0, 36.0, 25.0), hash2(vec2<i32>(w)) > 0.6); }
+    if (past > -13.0 && (past > 13.0 || past > (vnoise(w, 23.0) - 0.5) * 24.0)) {
+      return select(vec3<f32>(24.0, 30.0, 22.0), vec3<f32>(30.0, 36.0, 25.0), hash2(vec2<i32>(w)) > 0.6);
+    }
     return meadow_at(w);
   }
   if (w.x < 0.0 || w.y < 0.0 || w.x >= g.world.x || w.y >= g.world.y) { return vec3<f32>(16.0, 19.0, 25.0); }
@@ -304,48 +345,34 @@ fn soft_shadow(p: vec2<i32>, shadowed: bool, speck: f32) -> bool {
   return select(part, 1.0 - part, shadowed) > speck;
 }
 
-// Halo: every lamp pixel within reach of `p` adds a little of its colour.
-fn halo(p: vec2<i32>) -> vec3<f32> {
+// Visit only the intersection of the halo square, possible source blocks,
+// and the screen. Keep the original row-major floating point addition order.
+fn halo_masked(p: vec2<i32>, mask: u32, fx: bool) -> vec3<f32> {
   var acc = vec3<f32>(0.0);
-  let reach = 4 * i32(textureLoad(lamp_tex, p / 8, 0).r & 3u);
-  for (var dy = -reach; dy <= reach; dy++) {
-    for (var dx = -reach; dx <= reach; dx++) {
-      let q = p + vec2<i32>(dx, dy);
-      let i = info_at(q);
-      if ((i.g & LAMP) == 0u) { continue; }
-      let kq = f32(i.g & 3u);
-      let rr = 4.0 * kq + 0.3;
-      let d = length(vec2<f32>(f32(dx), f32(dy)));
-      if (d > rr || d == 0.0) { continue; }
-      let w = 1.0 - d / rr;
-      acc += textureLoad(colour_tex, q, 0).rgb * 255.0 * (w * w * 0.085 / (kq * kq));
-    }
-  }
-  return acc;
-}
-
-// The same, with shining effect pixels as lamps too.
-fn halo_fx(p: vec2<i32>) -> vec3<f32> {
-  var acc = vec3<f32>(0.0);
-  let mask = textureLoad(lamp_tex, p / 8, 0).r;
-  let near_glow = (mask & NEAR_GLOW) != 0u;
+  let near_glow = fx && (mask & NEAR_GLOW) != 0u;
   let reach = 4 * i32(max(mask & 3u, select(0u, GLOW_K, near_glow)));
-  for (var dy = -reach; dy <= reach; dy++) {
-    for (var dx = -reach; dx <= reach; dx++) {
-      let q = p + vec2<i32>(dx, dy);
-      let i = info_at(q);
-      var kq = f32(i.g & 3u);
+  let block = p / 8;
+  let first = block + vec2<i32>(i32((mask >> 3u) & 7u), i32((mask >> 6u) & 7u)) - 2;
+  let last = block + vec2<i32>(i32((mask >> 9u) & 7u), i32((mask >> 12u) & 7u)) - 2;
+  let lo = max(first * 8, p - reach);
+  let hi = min(min(last * 8 + 7, p + reach), vec2<i32>(textureDimensions(info_tex)) - 1);
+  for (var y = lo.y; y <= hi.y; y++) {
+    for (var x = lo.x; x <= hi.x; x++) {
+      let q = vec2<i32>(x, y);
+      var flags = 0u;
+      if ((mask & 3u) != 0u) { flags = textureLoad(info_tex, q, 0).g; }
+      var kq = f32(flags & 3u);
       var shine = vec3<f32>(0.0);
-      if ((i.g & LAMP) != 0u) {
+      if ((flags & LAMP) != 0u) {
         shine = textureLoad(colour_tex, q, 0).rgb;
       } else {
         if (!near_glow) { continue; }
-        shine = glow_at(q) * GLOW_GAIN;
+        shine = textureLoad(glow_tex, q, 0).rgb * GLOW_GAIN;
         if (max(shine.r, max(shine.g, shine.b)) <= 0.0) { continue; }
         kq = f32(GLOW_K);
       }
       let rr = 4.0 * kq + 0.3;
-      let d = length(vec2<f32>(f32(dx), f32(dy)));
+      let d = length(vec2<f32>(q - p));
       if (d > rr || d == 0.0) { continue; }
       let w = 1.0 - d / rr;
       acc += shine * 255.0 * (w * w * 0.085 / (kq * kq));
@@ -354,16 +381,27 @@ fn halo_fx(p: vec2<i32>) -> vec3<f32> {
   return acc;
 }
 
+// Custom floor_colour and shade functions can ask for a halo at any pixel.
+// The built-in light pass already has that pixel's mask and can reuse it.
+fn halo(p: vec2<i32>) -> vec3<f32> {
+  return halo_masked(p, textureLoad(lamp_tex, p / 8, 0).r, false);
+}
+fn halo_fx(p: vec2<i32>) -> vec3<f32> {
+  return halo_masked(p, textureLoad(lamp_tex, p / 8, 0).r, true);
+}
+
 fn light(pos: vec4<f32>, fx: bool, see_through: bool) -> vec4<f32> {
   let p = vec2<i32>(pos.xy);
-  let me = info_at(p);
+  let me = textureLoad(info_tex, p, 0).rg;
+  let mask = textureLoad(lamp_tex, p / 8, 0).r;
   let object = (me.g & OBJECT) != 0u;
   let lamp = (me.g & LAMP) != 0u;
   let lit = g.light.w > 0.5;
-  var colour = textureLoad(colour_tex, p, 0).rgb * 255.0;
+  var colour = vec3<f32>(0.0);
   var outline = false;
 
   if (object) {
+    colour = textureLoad(colour_tex, p, 0).rgb * 255.0;
     if (lit && !lamp) {
       let k = i32(me.g & 3u);
       let h = i32(me.r);
@@ -391,12 +429,12 @@ fn light(pos: vec4<f32>, fx: bool, see_through: bool) -> vec4<f32> {
   }
 
   var acc = vec3<f32>(0.0);
-  if (lit) {
-    if (fx) { acc = halo_fx(p); } else { acc = halo(p); }
+  if (lit && (mask & 7u) != 0u) {
+    acc = halo_masked(p, mask, fx);
   }
   let m = max(acc.r, max(acc.g, acc.b));
   var ground = vec3<f32>(0.0);
-  if (!object) { ground = tiles_over(floor_colour(pos.xy), pos.xy); }   // an object pixel never shows it
+  if (!object && !outline) { ground = tiles_over(floor_colour(pos.xy), pos.xy); }
   let ordered = g.weather.z > 0.5 && !object;
   let speck = grain(pos.xy, ordered);
 
@@ -425,14 +463,16 @@ fn light(pos: vec4<f32>, fx: bool, see_through: bool) -> vec4<f32> {
   if (g.grade_mul.w > 0.5 && !lamp) {
     let plain = out;
     out = out * g.grade_mul.rgb + g.grade_add.rgb;
-    let count = i32(g.grade_add.w);
-    if (count > 0) {
+    var pending = mask >> 16u;
+    if (pending != 0u) {
       var at = pos.xy;
       if (object) { at.y += f32(me.r); }
       let w = world_at(at);
       var lit_by = vec3<f32>(0.0);
       var share = 0.0;
-      for (var i = 0; i < count; i++) {
+      while (pending != 0u) {
+        let i = firstTrailingBit(pending);
+        pending &= pending - 1u;
         let l = g.lights[i];
         let d = length(w - l.xy) / l.z;
         if (d >= 1.0) { continue; }

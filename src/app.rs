@@ -841,6 +841,9 @@ fn bench(args: &Args, assets: &Assets, make: Make) -> Result<(), String> {
     let (shared, _) = extras.shared();
     if shared > 0 {
         println!("scenery in final frame: {shared} shared slices in {} runs, {} bytes uploaded", extras.shared_runs(), renderer.shared_upload_bytes());
+        if renderer.sparse_placements() > 0 {
+            println!("ground cover in final frame: {} placements drawn from opaque samples", renderer.sparse_placements());
+        }
         if let Some(n) = extras.shared_ended() {
             println!("no room for more runs from object {n} ({}): store repeated objects next to each other to share the rest", assets.defs[scene.objects[n].def].id);
         }

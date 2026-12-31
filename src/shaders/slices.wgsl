@@ -7,6 +7,8 @@
 // rectangles can all cross the layer boundary.
 fn atlas_texel(at: vec2<i32>) -> vec4<f32> {
   let height = i32(textureDimensions(atlas, 0).y);
+  // Nearly all lookups stay on the first page. Avoid dividing for every row and index.
+  if (at.y < height) { return textureLoad(atlas, at, 0, 0); }
   let page = at.y / height;
   return textureLoad(atlas, vec2<i32>(at.x, at.y - page * height), page, 0);
 }
@@ -42,7 +44,7 @@ fn read_slice(origin: vec2<u32>, width: u32, cell: vec2<i32>) -> vec4<f32> {
 // stack bends while every slice stays the pixel art it was. Slices with no bend take the old path untouched.
 
 struct Globals {
-  view: vec4<f32>,     // width, height of the low-res picture, squash, unused
+  view: vec4<f32>,     // width, height of the low-res picture, squash, optional slice origin table row
   cam: vec4<f32>,      // centre x, y in the world, cos and sin of the camera turn
   shake: vec4<f32>,    // whole px the picture is knocked aside this frame (x, y), unused
   light: vec4<f32>,
@@ -102,6 +104,15 @@ struct Varying {
   @location(6) @interpolate(flat) hides: u32,          // one bit for each pusher this slice may stand in front of
 }
 
+// A change of one ULP near a half pixel moves the whole slice. Preserve each
+// finite f32 bit pattern across an integer operation at rounding boundaries:
+// this keeps drivers from fusing different operations in vertex and compute.
+fn wind_f32(x: f32) -> f32 { return bitcast<f32>(min(bitcast<u32>(x), 0xff7fffffu)); }
+fn wind_vec(v: vec2<f32>) -> vec2<f32> { return vec2<f32>(wind_f32(v.x), wind_f32(v.y)); }
+fn wind_dot(a: vec2<f32>, b: vec2<f32>) -> f32 { return wind_f32(a.x * b.x) + wind_f32(a.y * b.y); }
+fn wind_sin(phase: f32) -> f32 { return sin(wind_f32(phase)); }
+fn wind_offset(wind: vec2<f32>, bend: f32) -> vec2<f32> { return floor(wind_vec(wind * bend) + 0.5); }
+
 // How far an object standing at `at` leans, as a vector in the world: 0 upright, length 1 right over; in z how
 // hard the pushers alone press on it, 0..1: what is pushed is pressed down as well as leant; and in w how far it is
 // trodden down if it is grass, 0..1: all the way anywhere within half a pusher's radius, less further out.
@@ -109,30 +120,35 @@ struct Varying {
 fn lean(at: vec2<f32>) -> vec4<f32> {
   let dir = g.wind.xy;
   let t = g.wind.w;
-  let along = dot(at, dir);
-  let across = dot(at, vec2<f32>(-dir.y, dir.x));
+  let along = wind_dot(at, dir);
+  let across = wind_dot(at, vec2<f32>(-dir.y, dir.x));
   // gusts: two waves of different length rolling downwind, the fronts bowed and skewed so they are not ruler lines
-  let u = (along - t * g.wind2.y) / max(g.wind2.x, 1.0);
-  let v = across / max(g.wind2.x, 1.0);
-  let gust = 0.5 + 0.3 * sin(6.2832 * (u + 0.12 * sin(3.7 * v))) + 0.2 * sin(6.2832 * (2.3 * u + 0.6 * v) + 1.7);
+  let u = wind_f32(wind_f32(along - wind_f32(t * g.wind2.y)) / max(g.wind2.x, 1.0));
+  let v = wind_f32(across / max(g.wind2.x, 1.0));
+  let bow = wind_f32(0.12 * wind_sin(3.7 * v));
+  let slow = wind_sin(6.2832 * wind_f32(bow + u));
+  let skew = wind_dot(vec2<f32>(u, v), vec2<f32>(2.3, 0.6));
+  let fast = wind_sin(wind_f32(6.2832 * wind_f32(skew)) + 1.7);
+  let gust = wind_f32(0.2 * fast) + wind_f32(wind_f32(0.3 * slow) + 0.5);
   // flutter: a quick small shake, out of step from one object to the next
-  let flutter = 0.1 * sin(t * 5.3 + dot(at, vec2<f32>(0.37, 0.61)));
-  var l = dir * g.wind.z * (gust + flutter);
+  let phase = wind_f32(wind_dot(at, vec2<f32>(0.37, 0.61)));
+  let flutter = 0.1 * wind_sin(wind_f32(t * 5.3) + phase);
+  var l = wind_vec(dir * g.wind.z) * wind_f32(gust + wind_f32(flutter));
   var press = 0.0;
   var tread = 0.0;
   let count = min(i32(g.wind2.z), 16);
   for (var i = 0; i < count; i++) {
     let p = g.pushers[i];
     let d = at - p.xy;
-    let dist = length(d);
+    let dist = sqrt(wind_dot(d, d));
     if (dist < p.z) {
-      let near = 1.0 - dist / p.z;
-      l += d / max(dist, 0.001) * (near * near * p.w);
+      let near = 1.0 - wind_f32(dist / p.z);
+      l += wind_vec(d / max(dist, 0.001) * (near * near * p.w));
       press += near * near * p.w;
       tread = max(tread, min(near * 2.0, 1.0) * min(p.w, 1.0));
     }
   }
-  let len = length(l);
+  let len = sqrt(wind_dot(l, l));
   if (len > 1.0) { l /= len; }
   return vec4<f32>(l, min(press, 1.0), tread);
 }
@@ -158,7 +174,7 @@ fn stand(vi: u32, in: Instance) -> Varying {
     let bend = abs(in.ltd.w);
     let l = lean(in.anchor);
     let on_screen = vec2<f32>(l.x * g.cam.z - l.y * g.cam.w, (l.x * g.cam.w + l.y * g.cam.z) * squash);
-    c += floor(on_screen * bend + 0.5);
+    c += wind_offset(on_screen, bend);
     if (in.ltd.w < 0.0) {
       // What can be walked through (a negative bend says so: grass, pampas) is trodden down: the harder a pusher
       // presses, the lower the slices that are left, so whoever stands in it stands in a hollow with sloping
@@ -196,7 +212,12 @@ fn stand(vi: u32, in: Instance) -> Varying {
     }
   }
   let corner = vec2<f32>(f32(vi & 1u), f32((vi >> 1u) & 1u));
-  let r = mix(lo, hi, corner);
+  // Small unscaled tufts are drawn by the thousands. At >= 1/2 vertical scale
+  // 1/8 texel still leaves at least 1/16 screen pixel for raster rounding.
+  // Keep the full safety margin for shallow cameras and scaled instances.
+  let tight = in.ltd.w < 0.0 && (in.misc.w & 32768) == 0 && squash >= 0.5;
+  let inset = vec2<f32>(select(0.0, 0.875, tight));
+  let r = mix(lo + inset, hi - inset, corner);
   let s = c + vec2<f32>(r.x * quad.x - r.y * quad.y, (r.x * quad.y + r.y * quad.x) * squash);
 
   var out: Varying;
@@ -213,7 +234,22 @@ fn stand(vi: u32, in: Instance) -> Varying {
 }
 
 @vertex
-fn vs(@builtin(vertex_index) vi: u32, in: Instance) -> Varying { return stand(vi, in); }
+fn vs(@builtin(vertex_index) vi: u32, in: Instance) -> Varying {
+  var out = stand(vi, in);
+  // Resolve a cached origin once per vertex instead of decoding each fragment.
+  if (g.view.w > 0.0 && (in.rect.x & 32768u) != 0u) {
+    let key = in.rect.x | (in.rect.y << 16u);
+    let slot = (key * 2654435761u) >> 18u;
+    let at = vec2<i32>(i32(slot & 2047u) * 4, i32(g.view.w) + i32(slot >> 11u));
+    let origin = pack4x8unorm(textureLoad(atlas, at, 0, 0));
+    let size = pack4x8unorm(textureLoad(atlas, at + vec2<i32>(1, 0), 0, 0));
+    let addr = pack4x8unorm(textureLoad(atlas, at + vec2<i32>(2, 0), 0, 0));
+    if (origin == key && size == (in.rect.z | (in.rect.w << 16u))) {
+      out.rect = vec4<u32>(addr & 65535u, addr >> 16u, in.rect.zw);
+    }
+  }
+  return out;
+}
 
 struct Targets {
   @location(0) colour: vec4<f32>,
